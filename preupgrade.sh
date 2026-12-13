@@ -391,7 +391,7 @@ for f in dashboard.json seiten.json zugang.json; do
         *)           ART=dashboard ;;
     esac
     # Der Rueckgabewert wird SOFORT gemerkt: hinter dem naechsten Test waere
-    # $? der des Tests (CLAUDE.md, "$? hinter einer &&-Kette").
+    # $? der des Tests (Hausregeln, "$? hinter einer &&-Kette").
     db_inhalt "$CF" "$ART"; RC_CF=$?
     if [ -f "$ZWEIT" ] && [ "$RC_CF" != 0 ]; then
         echo "<WARNING> $f traegt keinen lesbaren Inhalt. Die vorhandene"

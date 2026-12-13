@@ -146,7 +146,7 @@ chmod 600 "$PCONFIG/seiten.json"
 # GardenaSmartSystem-1.2.10/preupgrade.sh (json_heil).
 #
 # Rueckgabe: 0 = traegt Inhalt, 1 = traegt keinen, 2 = nicht pruefbar.
-# 'Nicht pruefbar' faellt geschlossen aus (CLAUDE.md, "ein Schutz faellt
+# 'Nicht pruefbar' faellt geschlossen aus (Hausregeln, "ein Schutz faellt
 # geschlossen aus"): dann wird weder zurueckgespielt noch weggeraeumt.
 #
 # D5 (0.9.37, Bauform Heimkino 1.3.30 H14): "Inhalt" heisst ein ANWENDERFELD. Fuer zugang zaehlen adresse, benutzer,

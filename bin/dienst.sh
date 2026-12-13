@@ -446,7 +446,7 @@ anhalten() {
     fi
     rm -f "$PID"
     # "angehalten" ist eine Zusicherung, kein Rueckgabewert: es wird nachgesehen
-    # (CLAUDE.md, "Wirkung pruefen, nicht Rueckgabewert").
+    # (Hausregeln, "Wirkung pruefen, nicht Rueckgabewert").
     UEBRIG=$(dienste)
     if [ -n "$UEBRIG" ]; then
         echo "FEHLER: Dienst laeuft weiter (PID $(printf '%s' "$UEBRIG" | tr '\n' ' '))"

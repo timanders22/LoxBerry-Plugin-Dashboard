@@ -53,7 +53,7 @@ function db_pruefungen()
     }
 
     // Die Marke "Aktualisierung laeuft". Zu jeder Regel gehoert das Werkzeug,
-    // das sie findet (CLAUDE.md, 6): eine liegengebliebene Marke haelt den
+    // das sie findet (Hausregeln, 6): eine liegengebliebene Marke haelt den
     // Dienststart bis zu einer Stunde an, und ohne diese Zeile stuende
     // nirgends, warum. Erreichbar ist der Reiter nur, solange sie NICHT gilt -
     // sonst haelt die Seite schon am Eingang an (index.php). Uebrig bleiben

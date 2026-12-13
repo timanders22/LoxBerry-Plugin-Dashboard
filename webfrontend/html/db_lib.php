@@ -1683,7 +1683,7 @@ function db_get($name)
 function db_token()
 {
     /* C12 (Durchgang 29.09.2026): ein neues Token entsteht NUR, wenn der
-     * Schluessel fehlt - array_key_exists, nicht empty (CLAUDE.md, 9). Bis
+     * Schluessel fehlt - array_key_exists, nicht empty (Hausregeln, 9). Bis
      * 0.9.25 genuegte ein leerer Wert, und eine beschaedigte dashboard.json
      * las sich als leer: ein einziger Seitenaufruf machte daraus
      * Werkseinstellungen samt neuem Token (gemessen, kaputt.php).
@@ -4060,7 +4060,7 @@ function db_vorlage_lage($art, $cfg = null)
 /**
  * Die Sicherungsdatei bauen (O3, Durchgang 29.09.2026).
  *
- * Hausstandard (CLAUDE.md, 9): die Datei traegt die GANZE Einrichtung - bis
+ * Hausstandard (Hausregeln, 9): die Datei traegt die GANZE Einrichtung - bis
  * 0.9.25 nur dashboard.json (34 Schluessel); es fehlten alle Seiten samt
  * Kacheln und PINs und der eigene Zugang, obwohl der Text am Knopf "alle
  * Einstellungen" und "Ihre Zugangsdaten" zusagte (gemessen, Befund 3 des
