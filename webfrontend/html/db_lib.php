@@ -2061,7 +2061,8 @@ function db_befehl_absetzen($befehl, $wartezeit = null)
         db_log('Warteschlange nicht anlegbar: ' . $ordner);
         return array(0, sprintf(db_t('EP.WARTESCHLANGE_ORDNER'), $ordner));
     }
-    $kennung = bin2hex(random_bytes(8));
+    $uhr = explode(' ', microtime());
+    $kennung = sprintf('%08x%05x%03x', (int) $uhr[1], min(999999, (int) ((float) $uhr[0] * 1000000)), random_int(0, 4095));
     $datei = $ordner . '/' . $kennung . '.json';
     $tmp = $datei . '.tmp';
     if (@file_put_contents($tmp, json_encode($befehl)) === false || !@rename($tmp, $datei)) {
