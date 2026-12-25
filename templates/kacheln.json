@@ -461,6 +461,36 @@
    "spalten": 4,
    "zeilen": 2,
    "text": "Bandbreite"
+  },
+  "3x1": {
+   "spalten": 3,
+   "zeilen": 1,
+   "text": "sehr breit"
+  },
+  "3x2": {
+   "spalten": 3,
+   "zeilen": 2,
+   "text": "Bild"
+  },
+  "3x3": {
+   "spalten": 3,
+   "zeilen": 3,
+   "text": "großes Bild"
+  },
+  "4x3": {
+   "spalten": 4,
+   "zeilen": 3,
+   "text": "großes breites Bild"
+  },
+  "6x2": {
+   "spalten": 6,
+   "zeilen": 2,
+   "text": "volle Breite"
+  },
+  "6x3": {
+   "spalten": 6,
+   "zeilen": 3,
+   "text": "volle Breite, hoch"
   }
  },
  "vorgabegroesse": {
@@ -481,6 +511,7 @@
   "szene": "2x1",
   "abfahrt": "2x1",
   "textbefehl": "2x1",
+  "schaubild": "3x2",
   "wetter": "4x2",
   "tageszeit": "2x2"
  },
@@ -506,6 +537,7 @@
   "szene": "Szene (mehrere Befehle)",
   "abfahrt": "Abfahrt (Haus-Themen)",
   "textbefehl": "Textbefehl (Alexa NG)",
+  "schaubild": "Schaubild eines Plugins",
   "generisch": "Ohne eigenes Bedienelement",
   "wetter": "Wetter",
   "tageszeit": "Zeitschaltuhr"

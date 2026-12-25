@@ -14,6 +14,8 @@
  * Tablet spricht mit webfrontend/html/tafel.php und index.php.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('feld' => 1, 's_name' => 1, 's_pin' => 1, 's_pinweg' => 1, 's_spalten' => 1, 's_weg' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 
 $db_gefunden = false;
@@ -92,6 +94,7 @@ if ($db_mk_gilt) {
  * Dafuer bleibt die Kongruenzprobe in der Pflichtpruefung. */
 $db_reiter = array(
     'settings' => 'REITER.EINSTELLUNGEN',
+    'schaubild' => 'SCHAUBILD.REITER',
     'boards'   => 'REITER.DASHBOARDS',
     'designer' => 'REITER.DESIGNER',
     'loxone'   => 'REITER.LOXONE',
@@ -112,7 +115,7 @@ $db_reiter = array(
  * auseinanderlaufen koennen, vergleicht der Reiter Test sie miteinander und
  * meldet jede Abweichung. Eine Regel, die ein Werkzeug prueft, ist
  * hinterlegt; eine Regel in Prosa ist eine Hoffnung. */
-$db_muster = '/^tab-(settings|boards|designer|loxone|test|log)$/';
+$db_muster = '/^tab-(settings|schaubild|boards|designer|loxone|test|log)\z/';
 $db_tab = 'tab-settings';
 if (isset($_POST['activetab']) && preg_match($db_muster, (string) $_POST['activetab'])) {
     $db_tab = (string) $_POST['activetab'];
@@ -178,6 +181,22 @@ if (!$db_post) {
         $db_eingaben = $db_einmal['eingaben'];
     }
 }
+$db_sb = require __DIR__ . '/schaubild_linie.php';
+$db_sb_felder = db_fmt() . '<input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
+if (!$db_post) {
+    schaubild_abruf($db_sb, $db_sb_felder);
+    if (isset($_GET['sbteile'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        echo json_encode(db_sb_teile($_GET['sbteile']), JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+} elseif (isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($db_sb_ok, $db_sb_satz) = schaubild_absenden($db_sb, $_POST);
+    if ($db_sb_ok) { $db_meldungen[] = db_e($db_sb_satz); } else { $db_fehler[] = db_e($db_sb_satz); }
+    $db_tab = 'tab-schaubild';
+}
+
 /* O17: aendert sich etwas, das der Dienst beim Start liest, wird er
  * nachgezogen (weiter unten, vor der Umleitung). */
 $db_nachziehen = false;
@@ -322,7 +341,7 @@ if ($db_post && isset($_POST['speichern'])) {
      * Speichern technisch unmoeglich macht. */
     $db_nv = $db_sauber('nacht_von');
     $db_nb = $db_sauber('nacht_bis');
-    $db_zeitmuster = '/^([01]?[0-9]|2[0-3]):[0-5][0-9]$/';
+    $db_zeitmuster = '/^([01]?[0-9]|2[0-3]):[0-5][0-9]\z/';
     if ($db_nv === '' && $db_nb === '') {
         $db_cfg['nacht_von'] = '';
         $db_cfg['nacht_bis'] = '';
@@ -464,10 +483,10 @@ if ($db_post && isset($_POST['speichern'])) {
         $db_cfg[$db_h] = isset($_POST[$db_h]) ? 1 : 0;
     }
 
-    /* Seit 0.9.44 (Punkt G2): "Verbindung zum Miniserver" ist eine Auswahl - auto (wie LoxBerry), 0, 1. Was nicht
+    /* Seit 0.9.44 (Punkt G2): "Verbindung zum Miniserver" ist eine Auswahl - auto (wie LoxBerry), 0, 1, 2. Was nicht
      * genau das ist, bleibt Text und wird abgewiesen (auch ein fehlendes Feld), nie still auf einen Wert gelegt. */
     $db_tv = $db_sauber('tls');
-    $db_tls = $db_tv === '0' ? 0 : ($db_tv === '1' ? 1 : $db_tv);
+    $db_tls = in_array($db_tv, array('0', '1', '2'), true) ? (int) $db_tv : $db_tv;
     if (db_wert_tls($db_tls) !== '') {
         $db_bean[] = 'tls';
         $db_fehler[] = db_wert_tls($db_tls);
@@ -1237,6 +1256,14 @@ ob_start();
    nichts bedeutet, ist schlimmer als keine. Ausserdem fehlten !important und
    jede :hover-Regel; jQuery Mobile haette die Knoepfe sonst uebermalt. */
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn {
     border: 0; border-radius: 6px; padding: 9px 18px; font-size: 0.93em; cursor: pointer;
     color: #fff !important; margin: 0; display: inline-block; text-decoration: none;
@@ -1346,6 +1373,7 @@ $db_vb = isset($db_ms['verbindung']) ? $db_ms['verbindung'] : db_ms_verbindung($
      Abweichung. -->
 <div class="sm-tabs">
   <a href="index.php?form=settings" class="sm-tab<?= $db_tab === 'tab-settings' ? ' sm-active' : '' ?>" data-ziel="tab-settings"><?= db_e(db_t('REITER.EINSTELLUNGEN')) ?></a>
+  <a href="index.php?form=schaubild" class="sm-tab<?= $db_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" data-ziel="tab-schaubild"><?= db_e(db_t('SCHAUBILD.REITER')) ?></a>
   <a href="index.php?form=boards" class="sm-tab<?= $db_tab === 'tab-boards' ? ' sm-active' : '' ?>" data-ziel="tab-boards"><?= db_e(db_t('REITER.DASHBOARDS')) ?></a>
   <a href="index.php?form=designer" class="sm-tab<?= $db_tab === 'tab-designer' ? ' sm-active' : '' ?>" data-ziel="tab-designer"><?= db_e(db_t('REITER.DESIGNER')) ?></a>
   <a href="index.php?form=loxone" class="sm-tab<?= $db_tab === 'tab-loxone' ? ' sm-active' : '' ?>" data-ziel="tab-loxone"><?= db_e(db_t('REITER.LOXONE')) ?></a>
@@ -1427,7 +1455,8 @@ $db_vb_form = isset($db_ms['verbindung']) ? $db_ms['verbindung'] : db_ms_verbind
     <option value="auto"<?= $db_w_tls === 'auto' ? ' selected' : '' ?>><?= db_e(db_t('EINST.TLS_AUTO')) ?></option>
     <option value="0"<?= $db_w_tls === '0' ? ' selected' : '' ?>><?= db_e(db_t('EINST.TLS_AUS')) ?></option>
     <option value="1"<?= $db_w_tls === '1' ? ' selected' : '' ?>><?= db_e(db_t('EINST.TLS_EIN')) ?></option>
-<?php if (!in_array($db_w_tls, array('auto', '0', '1'), true)) { ?>
+    <option value="2"<?= $db_w_tls === '2' ? ' selected' : '' ?>><?= db_e(db_t('MSTLS.OPT_STRENG')) ?></option>
+<?php if (!in_array($db_w_tls, array('auto', '0', '1', '2'), true)) { ?>
     <option value="<?= db_e($db_w_tls) ?>" selected><?= db_e($db_w_tls . ' ' . db_t('EINST.TLS_UNGUELTIG')) ?></option>
 <?php } ?>
   </select>
@@ -1435,6 +1464,7 @@ $db_vb_form = isset($db_ms['verbindung']) ? $db_ms['verbindung'] : db_ms_verbind
 <p class="sm-hilfe"><?= db_e(sprintf(db_t('EINST.TLS_HILFE'), $db_vb_form['lb_https'] ? 'https' : 'http',
     $db_vb_form['tls'] === null ? '-' : (($db_vb_form['tls'] ? 'wss/https' : 'ws/http') . ', Port ' . (int) $db_vb_form['port']))) ?></p>
 <p class="sm-hilfe"><?= db_t('EINST.H_TLS') ?></p>
+<p class="sm-hilfe"><?= db_e(db_t('MSTLS.HINWEIS')) ?></p>
 
 <h3><?= db_e(db_t('EINST.H_ZUGANG')) ?></h3>
 <p class="sm-hilfe"><?= db_t('EINST.ZUGANG_ERKLAERUNG') ?></p>
@@ -1871,6 +1901,11 @@ if (!$db_vliste) { ?>
 </div>
 
 <!-- ================= Dashboards ================= -->
+<div class="sm-seite<?= $db_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" id="tab-schaubild">
+<h2><?= db_e(db_t('SCHAUBILD.REITER')) ?></h2>
+<?= schaubild_reiter_html($db_sb, $db_sb_felder) ?>
+</div>
+
 <div class="sm-seite<?= $db_tab === 'tab-boards' ? ' sm-active' : '' ?>" id="tab-boards">
 <h2><?= db_e(db_t('BOARD.H_ENTWURF')) ?></h2>
 <p class="sm-hilfe"><?= db_t('BOARD.ENTWURF_ERKLAERUNG') ?></p>
@@ -2049,6 +2084,7 @@ if ($db_sy_lage !== 'ok' || !db_symbol_liste()) { ?>
   <button data-role="none" type="button" class="sm-btn sm-b-technik" id="dz-szene">+ <?= db_e(db_t('DESIGN.SZENE_NEU')) ?></button>
   <button data-role="none" type="button" class="sm-btn sm-b-technik" id="dz-abfahrt">+ <?= db_e(db_t('DESIGN.ABFAHRT_NEU')) ?></button>
   <button data-role="none" type="button" class="sm-btn sm-b-technik" id="dz-textbefehl">+ <?= db_e(db_t('DESIGN.TB_NEU')) ?></button>
+  <button data-role="none" type="button" class="sm-btn sm-b-technik" id="dz-schaubild">+ <?= db_e(db_t('SBKACHEL.TITEL')) ?></button>
 </div>
 
 <div id="dz-bau"></div>
@@ -2660,6 +2696,10 @@ if (!$db_zeilen) { ?>
 	/* 0.9.50: was Alexa NG fuer die Kachel Textbefehl anbietet - freigegebene Namen (mit Satz zur Beschriftung), Echos,
 	   Standardgeraet und Saetze zur Lage. Ohne Token und ohne Pfad (db_textbefehl_auswahl in db_lib.php). */
 	var TB = <?= json_encode(db_textbefehl_auswahl(), $db_jf) ?>;
+	var SBQ = <?= json_encode((object) db_sb_quellen(), $db_jf) ?>, SBT = {};
+	var SBTEXT = <?= json_encode(array('titel' => db_t('SBKACHEL.TITEL'), 'info' => db_t('SBKACHEL.INFO'), 'keine' => db_t('SBKACHEL.KEINE_QUELLE'), 'laedt' => db_t('SBKACHEL.LAEDT'),
+		'fehlt' => db_t('SBKACHEL.NICHT_INSTALLIERT'), 'bild' => db_t('SBKACHEL.BILD_NR'), 'vorschau' => db_t('SBKACHEL.VORSCHAU'), 'luecken' => db_t('SBKACHEL.LUECKEN'),
+		'dicht' => db_t('SBKACHEL.DICHT'), 'ordnen' => db_t('SBKACHEL.ORDNEN')), $db_jf) ?>;
 
 	var bau = document.getElementById('dz-bau');
 	var feldAufbau = document.getElementById('dz-aufbau');
@@ -2819,6 +2859,63 @@ if (!$db_zeilen) { ?>
 			'<div style="display:flex;gap:4px;margin-top:3px">' + gfeld + '</div>' + saetze + '</div>';
 	}
 
+	function sb_teile_holen(q) {
+		if (!q || SBT[q]) { return; }
+		SBT[q] = { laedt: 1 };
+		fetch('index.php?sbteile=' + encodeURIComponent(q)).then(function (r) { return r.json(); }).catch(function () { return { ok: 0, meldung: '' }; })
+			.then(function (d) { SBT[q] = d; zeichnen(); });
+	}
+	function sb_editor(k) {
+		var q = k.quelle || '', namen = Object.keys(SBQ), t = SBT[q], nr = parseInt(k.teil, 10) || 1, o;
+		if (!namen.length) { return '<div class="sm-hilfe">' + e(SBTEXT.keine) + '</div>'; }
+		o = namen.map(function (n) { return '<option value="' + e(n) + '"' + (n === q ? ' selected' : '') + '>' + e(SBQ[n]) + '</option>'; }).join('');
+		if (!SBQ[q]) { o = '<option value="' + e(q) + '" selected>' + e(q ? q + ' ' + SBTEXT.fehlt : '–') + '</option>' + o; }
+		var h = '<div style="border-top:1px dashed #ccc;margin-top:5px;padding-top:4px"><select data-role="none" data-feld="quelle" style="width:100%;font-size:.95em">' + o + '</select>';
+		var teile = t && t.ok ? t.teile.slice() : [];
+		if (!teile.some(function (x) { return x.nr === nr; })) { teile.push({ nr: nr, titel: SBTEXT.bild.replace('%d', nr) }); }
+		h += '<select data-role="none" data-feld="teil" style="width:100%;margin-top:3px;font-size:.95em">' + teile.map(function (x) { return '<option value="' + x.nr + '"' + (x.nr === nr ? ' selected' : '') + '>' + e(x.titel) + '</option>'; }).join('') + '</select>';
+		if (t && t.laedt) { h += '<div class="sm-hilfe">' + e(SBTEXT.laedt) + '</div>'; } else if (t && !t.ok && t.meldung) { h += '<div class="sm-hilfe">' + e(t.meldung) + '</div>'; }
+		if (SBQ[q]) { sb_teile_holen(q); }
+		return h + '</div>';
+	}
+
+	/* Plaetze wie im Raster der Tafel (Zeile fuer Zeile, ohne Zurueckspringen); dicht = die erste passende Luecke. */
+	function raster(kacheln, spalten, dicht) {
+		var belegt = {}, z = 0, s = 0, aus = [];
+		function frei(y, x, b, h) { for (var i = 0; i < h; i++) { for (var j = 0; j < b; j++) { if (belegt[(y + i) + ',' + (x + j)]) { return false; } } } return true; }
+		kacheln.forEach(function (k) {
+			var g = String(k.groesse || '1x1').split('x'), b = Math.min(spalten, Math.max(1, parseInt(g[0], 10) || 1)), h = Math.max(1, parseInt(g[1], 10) || 1);
+			var y = dicht ? 0 : z, x = dicht ? 0 : s;
+			while (x + b > spalten || !frei(y, x, b, h)) { x++; if (x + b > spalten) { x = 0; y++; } }
+			for (var i = 0; i < h; i++) { for (var j = 0; j < b; j++) { belegt[(y + i) + ',' + (x + j)] = 1; } }
+			aus.push({ k: k, y: y, x: x, b: b, h: h });
+			z = y; s = x + b;
+		});
+		var zeilen = aus.reduce(function (m, p) { return Math.max(m, p.y + p.h); }, 0);
+		return { platz: aus, zeilen: zeilen, leer: zeilen * spalten - Object.keys(belegt).length };
+	}
+	function raster_vorschau(s, si) {
+		var sicht = (s.kacheln || []).filter(function (k) { return k.sichtbar; }), sp = parseInt(s.spalten, 10) || 6;
+		if (!sicht.length) { return null; }
+		var r = raster(sicht, sp, false), d = document.createElement('div'), h = '';
+		d.style.cssText = 'padding:0 8px 10px';
+		for (var y = 0; y < r.zeilen; y++) { for (var x = 0; x < sp; x++) { h += '<i style="grid-area:' + (y + 1) + '/' + (x + 1) + ';border:1px dashed #b9c4a6;border-radius:3px"></i>'; } }
+		r.platz.forEach(function (p) {
+			h += '<span title="' + e(p.k.titel) + '" style="grid-area:' + (p.y + 1) + '/' + (p.x + 1) + '/span ' + p.h + '/span ' + p.b + ';background:#dcebc4;color:#26330f;border:1px solid #6dac20;border-radius:3px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:1px 4px">' + e(p.k.titel) + '</span>';
+		});
+		var besser = r.leer && raster(sicht, sp, true).leer < r.leer;
+		d.innerHTML = '<div class="sm-hilfe" style="margin:0 0 4px">' + e(r.leer ? SBTEXT.luecken.replace('%d', r.leer) : SBTEXT.dicht) + ' ' +
+			(besser ? '<button data-role="none" type="button" class="sm-btn sm-b-technik" data-ordnen="' + si + '" style="padding:3px 10px;margin:0 0 0 6px">' + e(SBTEXT.ordnen) + '</button>' : '') + '</div>' +
+			'<div data-raster="' + r.leer + '" role="img" aria-label="' + e(SBTEXT.vorschau) + '" style="display:grid;gap:3px;max-width:520px;grid-template-columns:repeat(' + sp + ',minmax(0,1fr));grid-auto-rows:22px;font-size:.72em">' + h + '</div>';
+		return d;
+	}
+	function ordnen(s) {
+		var sp = parseInt(s.spalten, 10) || 6, sicht = s.kacheln.filter(function (k) { return k.sichtbar; });
+		var p = raster(sicht, sp, true).platz.sort(function (a, b) { return a.y - b.y || a.x - b.x; }).map(function (x) { return x.k; });
+		if (raster(p, sp, false).leer > raster(sicht, sp, false).leer) { return; }
+		s.kacheln = p.concat(s.kacheln.filter(function (k) { return !k.sichtbar; }));
+	}
+
 	function zeichnen() {
 		bau.innerHTML = '';
 		var kopf = document.createElement('div');
@@ -2869,21 +2966,22 @@ if (!$db_zeilen) { ?>
 				var abfahrt = k.kachel === 'abfahrt';
 				/* 0.9.50: die Kachel Textbefehl ebenso. */
 				var tb = k.kachel === 'textbefehl';
-				var b = (szene || abfahrt || tb) ? null : baustein(k.uuid);
+				var sbk = k.kachel === 'schaubild';
+				var b = (szene || abfahrt || tb || sbk) ? null : baustein(k.uuid);
 				/* Eine Szene haengt an keinem Baustein - sie darf deshalb
 				   nicht als "unbekannt" rot markiert werden. */
-				var gut = szene || abfahrt || tb || !!b;
+				var gut = szene || abfahrt || tb || sbk || !!b;
 				var kk = document.createElement('div');
 				kk.draggable = true;
 				kk.dataset.seite = si; kk.dataset.kachel = ki;
 				kk.style.cssText = 'border:1px solid ' + (gut ? '#cfd8c0' : '#ef9a9a') + ';border-radius:7px;padding:6px 8px;background:' + (gut ? '#fbfdf7' : '#fff5f5') + ';font-size:.83em;cursor:move;max-width:270px';
-				var opt = GROESSEN.map(function (g) {
+				var opt = (GROESSEN.indexOf(k.groesse) < 0 && k.groesse ? GROESSEN.concat(k.groesse) : GROESSEN).map(function (g) {
 					return '<option value="' + e(g) + '"' + (k.groesse === g ? ' selected' : '') + '>' + e(g) + '</option>';
 				}).join('');
 				/* 0.9.49: eine Kachel Abfahrt bleibt Abfahrt, und keine Baustein-Kachel wird zur Abfahrt - sie traegt eine UUID,
 				   die eine Abfahrt nicht haben darf (db_seiten_pruefen weist sie ab). 0.9.50: ebenso die Kachel Textbefehl. */
-				var fest = abfahrt || tb;
-				var topt = Object.keys(TYPEN).filter(function (t) { return fest ? t === k.kachel : (t !== 'abfahrt' && t !== 'textbefehl'); }).map(function (t) {
+				var fest = abfahrt || tb || sbk;
+				var topt = Object.keys(TYPEN).filter(function (t) { return fest ? t === k.kachel : (t !== 'abfahrt' && t !== 'textbefehl' && t !== 'schaubild'); }).map(function (t) {
 					return '<option value="' + e(t) + '"' + (k.kachel === t ? ' selected' : '') + '>' + e(TYPEN[t]) + '</option>';
 				}).join('');
 				kk.innerHTML =
@@ -2898,8 +2996,8 @@ if (!$db_zeilen) { ?>
 					'<label style="white-space:nowrap"><input data-role="none" type="checkbox" data-feld="sichtbar"' + (k.sichtbar ? ' checked' : '') + '></label>' +
 					'</div>' +
 					'<div class="sm-hilfe" style="margin-top:2px">' +
-					  (szene ? e(TEXT.szene_schritt) : (abfahrt ? e(TEXT.abfahrt_info) : (tb ? e(TEXT.tb_info) : e(b ? (b.loxtyp + (b.raum ? ' · ' + b.raum : '')) : '?')))) + '</div>' +
-					(szene ? szene_editor(k) : '') + (tb ? textbefehl_editor(k) : '') + symbol_zeile(k);
+					  (szene ? e(TEXT.szene_schritt) : (abfahrt ? e(TEXT.abfahrt_info) : (tb ? e(TEXT.tb_info) : (sbk ? e(SBTEXT.info) : e(b ? (b.loxtyp + (b.raum ? ' · ' + b.raum : '')) : '?'))))) + '</div>' +
+					(szene ? szene_editor(k) : '') + (tb ? textbefehl_editor(k) : '') + (sbk ? sb_editor(k) : '') + symbol_zeile(k);
 				var km = marken(k);
 				if (km.length) {
 					kk.style.border = '2px solid #c62828';
@@ -2913,6 +3011,8 @@ if (!$db_zeilen) { ?>
 				liste.appendChild(kk);
 			});
 			kasten.appendChild(liste);
+			var rv = raster_vorschau(s, si);
+			if (rv) { kasten.appendChild(rv); }
 			rechts.appendChild(kasten);
 		});
 
@@ -2979,6 +3079,16 @@ if (!$db_zeilen) { ?>
 				groesse: '2x1', sichtbar: 1, textbefehl: (TB.frei.length ? TB.frei[0].name : ''), geraet: '' });
 			markieren(); zeichnen();
 		};
+		document.getElementById('dz-schaubild').onclick = function () {
+			if (!AUFBAU.seiten.length) { alert(TEXT.leer); return; }
+			var q = Object.keys(SBQ)[0];
+			if (!q) { alert(SBTEXT.keine); return; }
+			AUFBAU.seiten[0].kacheln.push({ uuid: '', titel: SBQ[q], kachel: 'schaubild', groesse: '3x2', sichtbar: 1, quelle: q, teil: 1 });
+			markieren(); zeichnen();
+		};
+		bau.querySelectorAll('[data-ordnen]').forEach(function (b) {
+			b.onclick = function () { ordnen(AUFBAU.seiten[parseInt(b.dataset.ordnen, 10)]); markieren(); zeichnen(); };
+		});
 		var such = document.getElementById('dz-suche');
 		var nur = document.getElementById('dz-nur');
 		such.oninput = vorrat_fuellen;
@@ -3065,6 +3175,17 @@ if (!$db_zeilen) { ?>
 					}
 					markieren();
 				};
+				if (['quelle', 'groesse', 'sichtbar'].indexOf(f.dataset.feld) >= 0) {
+					var vorher = f.value;
+					f.addEventListener('change', function () {
+						var ziel = AUFBAU.seiten[si].kacheln[ki];
+						if (f.dataset.feld === 'quelle') {
+							if (ziel.titel === SBQ[vorher] && SBQ[f.value]) { ziel.titel = SBQ[f.value]; }
+							ziel.teil = 1;
+						}
+						zeichnen();
+					});
+				}
 			});
 			/* S8: Suche und Vorschau des Symbols. Den Wert selbst setzt der
 			   allgemeine Handler oben (data-feld="symbol"). */
@@ -3142,6 +3263,7 @@ if (!$db_zeilen) { ?>
 	zeichnen();
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php } ?>
 
 <?php

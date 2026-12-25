@@ -48,6 +48,7 @@ HIER = Path(__file__).resolve().parent
 sys.path.insert(0, str(HIER))
 
 from entwurf import entwurf_bauen, bausteine_sammeln          # noqa: E402
+import ms_tls  # noqa: E402
 from lox_client import Miniserver, LoxFehler, LoxZeit, selbstpruefung   # noqa: E402
 import tafel_mqtt                                              # noqa: E402
 import status_mqtt                                             # noqa: E402
@@ -225,6 +226,7 @@ VORGABEN = {
     # 0.9.52: Statusmeldungen an SignalBot (Block des gemeinsamen Moduls, ab Werk aus) - dieselbe Vorgabe wie
     # db_vorgaben(); als dict(...), damit der Reiter Test nur den Schluessel 'meldung' zaehlt.
     "meldung": dict(ein=0, haken=dict(miniserver_weg=1, miniserver_wieder=1, tafel_weg=1, tafel_wieder=1), sperre_min=60),
+    "schaubild": dict(takt=10, steuern=0),
     "ruhe_kacheln": 6,       # Verknuepfungen, 0 bis 12
     "ruhe_seite": "",        # leer = die Seite, die gerade offen ist
     "ruhe_hell": 60,         # Prozent - "unaufdringlich" heisst dunkler
@@ -580,24 +582,24 @@ def lb_sagt_https(ms: dict) -> bool:
     return str(ms.get("Transport") or "").strip().lower() == "https"
 
 
-TLS_ERLAUBT = ("auto", 0, 1)
+TLS_ERLAUBT = ("auto", 0, 1, 2)
 
 
 def verbindungsart(cfg: dict, d: dict) -> tuple[bool, int]:
     """(TLS ja/nein, Port) aus dem Schalter tls und den Angaben des LoxBerry (seit 0.9.44, Punkt G1).
 
-    tls "auto": TLS genau dann, wenn der LoxBerry https sagt (lb_sagt_https); 1 immer, 0 nie. Ein anderer Wert
+    tls "auto": TLS genau dann, wenn der LoxBerry https sagt (lb_sagt_https); 1 und 2 immer, 0 nie. Ein anderer Wert
     wird nicht gedeutet: LoxFehler. Port bei TLS Porthttps (fehlt oder ungueltig: 443), sonst Port (fehlt: 80).
     Beim eigenen Zugang gilt in beiden Faellen der eingetragene Port. Eine bestehende tls=0 bleibt
     unverschluesselt - der Reiter Test, die Statustabelle und das Protokoll melden den Widerspruch (G3).
     Gilt fuer den WebSocket und fuer jede HTTP-Abfrage des Clients (Miniserver._http_basis): beide lesen tls und
     port desselben Objekts, das nur _bauen() anlegt."""
     wahl = cfg.get("tls", "auto")
-    # Nur genau "auto", 0 und 1 - kein True, kein 1.0, kein "1" (dieselbe Regel wie db_wert_tls() in db_lib.php).
+    # Nur genau "auto", 0, 1 und 2 - kein True, kein 1.0, kein "1" (dieselbe Regel wie db_wert_tls() in db_lib.php).
     if isinstance(wahl, bool) or not isinstance(wahl, (str, int)) or wahl not in TLS_ERLAUBT:
         raise LoxFehler("Die Einstellung 'Verbindung zum Miniserver' (tls) hat den ungueltigen Wert %r; "
-                        "erlaubt sind auto, 0 und 1. Es wird nicht verbunden." % (wahl,))
-    tls = bool(d.get("lb_https")) if wahl == "auto" else wahl == 1
+                        "erlaubt sind auto, 0, 1 und 2. Es wird nicht verbunden." % (wahl,))
+    tls = bool(d.get("lb_https")) if wahl == "auto" else wahl in (1, 2)
     if d.get("quelle") == "eigen":
         return tls, int(d.get("port") or 80)
     if not tls:
@@ -1252,7 +1254,7 @@ class Dienst:
         # traegt den WebSocket UND jede HTTP-Abfrage (Strukturdatei, Befehle, Zustaende, HTTP-Notnagel).
         tls, port = verbindungsart(cfg, d)
         ms = Miniserver(d["adresse"], port, d["benutzer"], d["passwort"],
-                        tls=tls, kennung=kennung, hashalg=alg)
+                        tls=tls, kennung=kennung, hashalg=alg, streng=cfg.get("tls") == 2)
         return ms, altes
 
     def _umleitung_melden(self, f: BaseException) -> bool:
@@ -1766,6 +1768,7 @@ def verbindungsart_pruefungen() -> list[tuple[bool, str]]:
         ({"tls": "auto"}, lb_http, (False, 80)),
         ({"tls": 0}, lb_https, (False, 80)),
         ({"tls": 1}, lb_http, (True, 443)),
+        ({"tls": 2}, lb_http, (True, 443)),
         ({"tls": 1}, dict(lb_https, porthttps="8443"), (True, 8443)),
         ({"tls": 1}, dict(lb_https, porthttps="x"), (True, 443)),
         ({"tls": 1}, dict(lb_https, porthttps="70000"), (True, 443)),
@@ -1780,13 +1783,14 @@ def verbindungsart_pruefungen() -> list[tuple[bool, str]]:
             ist = ("FEHLER", str(f)[:40])
         e.append((ist == soll, "verbindungsart(tls=%r, %s, LoxBerry https=%s) -> %s (erwartet %s)"
                   % (cfg_v.get("tls", "fehlt"), d_v["quelle"], d_v["lb_https"], ist, soll)))
-    for falsch in ("ja", "0", "1", 2, 1.0, True, None, [1]):
+    for falsch in ("ja", "0", "1", "2", 3, 1.0, 2.0, True, None, [1]):
         try:
             verbindungsart({"tls": falsch}, lb_https)
             abgewiesen = False
         except LoxFehler:
             abgewiesen = True
         e.append((abgewiesen, "verbindungsart(tls=%r) wird abgewiesen, nicht gedeutet" % (falsch,)))
+    e += [(gut, "ms_tls: " + text) for gut, text in ms_tls.selbsttest()]
     # Derselbe Weg wie in _bauen(): das Objekt traegt WebSocket und HTTP.
     tls, port = verbindungsart({"tls": "auto"}, lb_https)
     m = Miniserver("192.0.2.10", port, "pruef", "", tls=tls)

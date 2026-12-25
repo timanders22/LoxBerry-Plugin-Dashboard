@@ -4,7 +4,7 @@ Liest die Struktur des **Loxone Miniservers** aus und baut daraus per
 Drag-and-Drop moderne Kachel-Dashboards, die sich auf jedem Tablet ohne
 Loxone-App aufrufen lassen.
 
-> **Fassung 0.9.55 — Anmeldung und Befehle sind am Gerät gemessen.** Am
+> **Fassung 0.9.56 — Anmeldung und Befehle sind am Gerät gemessen.** Am
 > 07.09.2026 an einem Miniserver mit Firmware 17.2.8.28 nachgemessen:
 > Anmeldung (Hashverfahren des Benutzers SHA1), Wiederanmeldung mit
 > gespeichertem Token, die Strukturdatei (666 Bausteine, 3610 Zustände), der
@@ -23,6 +23,17 @@ Loxone-App aufrufen lassen.
 > einem Fehler des Anwenders klingt. Dazu löste eine Szene hinter einer
 > unsichtbaren Kachel die **falsche** Szene aus. Beides steht auf der
 > Release-Seite zu `v0.9.13`.
+
+## Neu in 0.9.56
+
+- **Neu – Kachel „Schaubild“:** Eine Kachel zeigt das Schaubild eines anderen Plugins auf demselben LoxBerry, zum Beispiel den Energiefluss, das Fahrzeug von oben oder den Strompreis. Angeboten werden im Designer alle installierten Plugins mit einem Reiter „Schaubild“ und je Plugin die einzelnen Bilder. Die Kachel zeigt nur an; geschaltet wird weiter im Plugin selbst.
+- **Neu – größere Kacheln:** Neben den bisherigen Größen gibt es für Schaubilder 3x1 bis 6x3.
+- **Neu im Designer – Raster und „Lücken schließen“:** Die Vorschau zeigt das Raster der Tafel mit Hilfslinien. „Lücken schließen“ ordnet die Kacheln so um, dass möglichst wenige Felder leer bleiben; gespeichert wird erst mit „Speichern“.
+- **Neu – Reiter „Schaubild“:** Er zeigt je Tafel, ob sie sich meldet und welche Seite offen ist, dazu die Kacheln je Seite. Helligkeit, Seite, Ruhebild und Wecken lassen sich dort bedienen, sobald „Regler im Schaubild dürfen schalten“ angehakt ist (ab Werk aus); bis dahin zeigt ein Probelauf, was gesendet würde.
+- **Neu – Zertifikat des Miniservers:** Ist die Verbindung zum Miniserver verschlüsselt, prüft der Dienst jetzt dessen Zertifikat: anerkannte Stelle und Loxone-Name des Miniservers. Lässt es sich nicht prüfen, verbindet er wie bisher und meldet es im Protokoll und im Reiter *Test*. Wer das nicht will, wählt unter *Einstellungen* → *Verbindung zum Miniserver* „verschlüsselt, nur mit geprüftem Zertifikat“; dann verbindet der Dienst in diesem Fall nicht.
+- **Berichtigt:** Der Hinweis unter dieser Auswahl nannte das Zertifikat des Miniservers selbstsigniert. Miniserver mit Loxone-Fernzugang tragen ein Zertifikat einer anerkannten Stelle.
+- Beschriftungen sind mit ihrem Eingabefeld verbunden: Ein Klick auf den Text setzt den Cursor in das Feld, und ein Vorleseprogramm nennt es.
+- Kommt ein Eingabewert als Liste statt als Text, antwortet das Plugin mit „400“ und einer Erklärung statt mit einer PHP-Meldung.
 
 ## Neu in 0.9.55
 

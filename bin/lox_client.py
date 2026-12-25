@@ -52,12 +52,13 @@ import logging
 import re
 import ssl
 import struct
-import sys
 import time
 import urllib.parse
 import urllib.request
 import uuid as uuidmod
 from typing import Any, Callable
+
+import ms_tls
 
 _LOG = logging.getLogger("dashboard.lox")
 
@@ -210,12 +211,14 @@ class Miniserver:
     """
 
     def __init__(self, host: str, port: int, benutzer: str, passwort: str,
-                 tls: bool = False, kennung: str = "", hashalg: str = "") -> None:
+                 tls: bool = False, kennung: str = "", hashalg: str = "",
+                 streng: bool = False) -> None:
         self.host = host
         self.port = int(port)
         self.benutzer = benutzer
         self._passwort = passwort
         self.tls = bool(tls)
+        self.streng = bool(streng)
         # Die Kennung identifiziert diesen Client beim Miniserver [K, Seite 30].
         # Sie muss die dort genannte Form haben und ueber Neustarts gleich
         # bleiben, damit nicht bei jedem Start ein neues Token entsteht.
@@ -235,7 +238,6 @@ class Miniserver:
         self._salt = ""
         self._voriger_salt = ""
         self._pubkey = ""
-        self._fingerabdruck_gemeldet = False
         # Antworten kommen in der Reihenfolge der Befehle [K, Seite 19]:
         # Textnachrichten sind immer Antworten, nie unaufgefordert. Deshalb
         # eine Schlange statt eines einzelnen Platzes - und ein Zaehler fuer
@@ -275,64 +277,11 @@ class Miniserver:
     # ---------------- TLS ----------------
 
     def _ssl_kontext(self) -> "ssl.SSLContext | None":
-        """SSL-Kontext fuer den Miniserver - oder None ohne TLS.
-
-        Ein Miniserver traegt ein SELBSTSIGNIERTES Zertifikat. Es gibt keine
-        Zertifizierungsstelle, die es beglaubigt, und es lautet auf keinen
-        Namen, den ein Zertifikat tragen koennte - man spricht ihn ueber seine
-        IP-Adresse im eigenen Netz an.
-
-        Bis 0.9.0 wurde gar kein Kontext uebergeben. Python prueft dann nach
-        den Regeln des offenen Internets, und die Verbindung brach mit
-        CERTIFICATE_VERIFY_FAILED ab, bevor ein einziges Byte floss. Mit
-        eingeschaltetem TLS lief das Plugin also ueberhaupt nicht.
-
-        WAS DIESE EINSTELLUNG BEDEUTET, und das gehoert ausgesprochen:
-        die Verbindung ist damit VERSCHLUESSELT, aber der Gegenueber ist
-        NICHT BEGLAUBIGT. Wer sich zwischen LoxBerry und Miniserver haengen
-        kann, koennte sich als Miniserver ausgeben. Im heimischen Netz, in
-        dem beide Geraete stehen, ist das die uebliche und vertretbare
-        Abwaegung - im Internet waere sie es nicht. Deshalb sollte der
-        Miniserver auch nicht am Internet haengen.
-
-        Damit die Abwaegung nachpruefbar bleibt, wird der Fingerabdruck des
-        Zertifikats einmal ins Protokoll geschrieben. Aendert er sich, ohne
-        dass jemand am Miniserver etwas getan hat, ist das ein Grund
-        nachzusehen.
-        """
+        """Kontext fuer den Miniserver, None ohne TLS. Das Zertifikat prueft ms_tls; laesst es sich nicht
+        pruefen, verbindet nur streng nicht (ms_tls.ZertifikatFehler)."""
         if not self.tls:
             return None
-        ctx = ssl.create_default_context()
-        # Nicht ssl._create_unverified_context(): das ist eine private
-        # Funktion, und wer sie liest, sieht ihr nicht an, was sie abschaltet.
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        return ctx
-
-    def _fingerabdruck_melden(self) -> None:
-        """Den Fingerabdruck des Zertifikats einmal ins Protokoll schreiben."""
-        if not self.tls or self._fingerabdruck_gemeldet:
-            return
-        self._fingerabdruck_gemeldet = True
-        try:
-            # Der Parameter 'timeout' gibt es erst ab Python 3.10; postinstall
-            # laesst ab 3.8 zu. Ohne diese Fallunterscheidung wirft der Aufruf
-            # dort TypeError, der Fingerabdruck wurde also NIE protokolliert -
-            # obwohl die Beschreibung oben ihn zusichert (Befund 0.9.5).
-            if sys.version_info >= (3, 10):
-                roh = ssl.get_server_certificate((self.host, self.port), timeout=5)
-            else:
-                roh = ssl.get_server_certificate((self.host, self.port))
-            der = ssl.PEM_cert_to_DER_cert(roh)
-            abdruck = hashlib.sha256(der).hexdigest()
-            _LOG.info("TLS: Zertifikat des Miniservers, SHA-256 %s",
-                      ":".join(abdruck[i:i + 2] for i in range(0, len(abdruck), 2)).upper())
-            _LOG.info("TLS: das Zertifikat ist selbstsigniert und wird deshalb nicht "
-                      "beglaubigt - die Verbindung ist verschluesselt, der Gegenueber "
-                      "aber nicht geprueft. Aendert sich der Fingerabdruck oben ohne "
-                      "Ihr Zutun, bitte nachsehen.")
-        except Exception as f:  # noqa: BLE001
-            _LOG.debug("TLS-Fingerabdruck nicht ermittelbar: %s", f)
+        return ms_tls.kontext(self.host, self.port, self.streng, _LOG)
 
     @property
     def _http_basis(self) -> str:
@@ -616,7 +565,6 @@ class Miniserver:
         self._pubkey = oeffentlicher_schluessel_aufbereiten(
             str(_wert_aus_antwort(self._http("jdev/sys/getPublicKey"))))
 
-        self._fingerabdruck_melden()
         url = "%s://%s:%d/ws/rfc6455" % ("wss" if self.tls else "ws", self.host, self.port)
         # 'remotecontrol' als Unterprotokoll [K, Seite 8, Punkt 3b].
         args = dict(subprotocols=["remotecontrol"], open_timeout=15,

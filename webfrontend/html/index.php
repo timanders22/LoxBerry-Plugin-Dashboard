@@ -26,6 +26,7 @@
  *   roh                    das vollstaendige Abbild als JSON
  *   ruhebild               das Hintergrundbild des Ruhebilds (Binaerdatei)
  *   symbol   &name=<datei>.svg   ein Symbol des Plugins LoxoneIcons (SVG)
+ *   schaubild &seite=...&kachel=<Nr>   das Bild einer Kachel Schaubild (JSON mit HTML)
  *
  * Schaltend:
  *   befehl   &seite=...&uuid=...&befehl=...[&pin=...]
@@ -59,8 +60,11 @@
  * Dienst abarbeitet.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 require_once __DIR__ . '/db_lib.php';
+schaubild_band_http('aktion', array('tafel', 'seite', 'wach', 'hell', 'ruhe', 'befehl', 'kachel'), array('status', 'seiten', 'seite', 'werte', 'strom', 'roh', 'ruhebild', 'symbol', 'schaubild', 'melden', 'ansage'));
 
 $db_cfg = db_config();
 /* C5 (Durchgang 29.09.2026): das Token ist eine Zeichenkette nach Muster,
@@ -96,7 +100,7 @@ if (!empty($_GET['selftest'])) {
         echo "SELFTEST;OK=0;ERR=KEIN_TOKEN_EINGERICHTET\n";
         exit;
     }
-    if (!hash_equals($db_soll, $db_ist)) {
+    if (!schaubild_band_frei(hash_equals($db_soll, $db_ist))) {
         http_response_code(403);
         echo "SELFTEST;OK=0;ERR=TOKEN\n";
         exit;
@@ -124,7 +128,7 @@ if ($db_soll === '') {
           ? db_t('EP.TOKEN_UNTAUGLICH') : db_t('EP.KEIN_TOKEN')) . "\n";
     exit;
 }
-if (!hash_equals($db_soll, $db_ist)) {
+if (!schaubild_band_frei(hash_equals($db_soll, $db_ist))) {
     http_response_code(403);
     header('Content-Type: text/plain; charset=utf-8');
     header('Cache-Control: no-store');
@@ -135,7 +139,7 @@ if (!hash_equals($db_soll, $db_ist)) {
 }
 
 /* ---------------- Aktion (Weissliste) ---------------- */
-$db_lesend = array('status', 'seiten', 'seite', 'werte', 'strom', 'roh', 'ruhebild', 'symbol');
+$db_lesend = array('status', 'seiten', 'seite', 'werte', 'strom', 'roh', 'ruhebild', 'symbol', 'schaubild');
 $db_schaltend = array('befehl', 'szene', 'tafel', 'melden', 'ansage', 'textbefehl');
 $db_aktion = $db_ansage_post ? 'ansage' : db_get('aktion');
 if ($db_aktion === null) { $db_aktion = 'status'; }
@@ -359,6 +363,18 @@ if ($db_aktion === 'seite' || $db_aktion === 'werte') {
  *   - Gelesen wird nur die Datei, die der Dienst ohnehin schreibt. Der
  *     Endpunkt spricht auch hier nicht mit dem Miniserver.
  */
+if ($db_aktion === 'schaubild') {
+    $db_nr = db_get('kachel');
+    $db_s = $db_seite !== '' ? db_seite($db_seite) : null;
+    $db_kacheln = $db_s !== null ? db_kacheln_sichtbar($db_s) : array();
+    if (!is_string($db_nr) || !preg_match('/^[0-9]{1,4}\z/', $db_nr) || !isset($db_kacheln[(int) $db_nr]['kachel'])
+            || $db_kacheln[(int) $db_nr]['kachel'] !== 'schaubild') {
+        db_json_raus(array('ok' => 0, 'grund' => 'KEIN_SCHAUBILD', 'meldung' => db_t('SBKACHEL.G_KEINE')), 404);
+    }
+    list($db_code, $db_daten) = db_sb_kachel($db_kacheln[(int) $db_nr]);
+    db_json_raus($db_daten, $db_code);
+}
+
 if ($db_aktion === 'strom') {
     if ($db_seite === '') {
         db_json_raus(array('ok' => 0, 'grund' => 'SEITE_FEHLT',

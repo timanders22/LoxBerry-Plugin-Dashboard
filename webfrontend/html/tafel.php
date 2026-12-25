@@ -66,6 +66,8 @@ if ($wunsch === '' && $seiten) { $wunsch = (string) $seiten[0]['schluessel']; }
 $daten = $wunsch !== '' ? db_tafel_ziel_anhaengen(db_seite_daten($wunsch), $db_tafel_name) : null;
 
 $dunkel = ((string) $db_lauf_cfg['farbe']) !== 'hell';
+$db_sb_da = false;
+foreach ($daten ? $daten['kacheln'] : array() as $db_k) { if ($db_k['kachel'] === 'schaubild') { $db_sb_da = true; } }
 $basis = '/plugins/' . db_paths()['plugin'] . '/index.php?token=' . rawurlencode($ist) . $db_tafel_anhang;
 
 /* Was die Anzeigeseite von der Konfiguration wissen muss - und nur das.
@@ -140,6 +142,8 @@ foreach (array('ABBRECHEN', 'WEITER', 'PIN_TITEL', 'ANTWORT_UNLESBAR', 'OHNE_BES
                'TB_AUS', 'TB_G_OK') as $db_k) {
     $db_tafeltexte[strtolower($db_k)] = db_t('TAFEL.' . $db_k);
 }
+$db_tafeltexte['sb_laedt'] = db_t('SBKACHEL.LAEDT');
+$db_tafeltexte['sb_weg'] = db_t('SBKACHEL.WEG');
 
 $seitenliste = array();
 foreach ($seiten as $s) {
@@ -294,6 +298,18 @@ main{display:grid;gap:12px;padding:0 18px 24px;
 .k .u{font-size:.78rem;color:var(--leise);margin-top:3px;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .k.fehlt{border-style:dashed;opacity:.65}
+<?php if ($db_sb_da) { echo str_replace('</', '<\\/', db_sb_stil()); ?>
+.k .sbd{flex:1 1 auto;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--rand) transparent}
+.k .sb{--ink:var(--text);--karte:transparent;--grund:var(--kachel);margin:6px 0 0;font-size:.86rem}
+.k .sb-teil{border:0;padding:0;background:none}
+.k .sb :is(h3,.sb-text,details,.sb-hilfe){display:none}
+.k .sb header{padding:0}
+.k .sb :is(.sb-y,.sb-flaeche){height:var(--sbh,200px)}
+.k .sb .sb-fluss{height:var(--sbh,380px)}
+body.gestoert #raster{opacity:1;filter:none}
+body.gestoert #raster .k:not(.sbk){opacity:.45;filter:grayscale(.7)}
+.k.sbk :is(.t,.u){margin-bottom:0;flex:0 0 auto}
+<?php } ?>
 /* Schloss an gesicherten und Punkt an nur lesenden Bausteinen. Ein Knopf,
    der stumm scheitert, ist schlimmer als gar keiner - hier steht sichtbar,
    warum es keinen gibt. */
@@ -1038,6 +1054,34 @@ BAUER.textbefehl = function(k, w){
     '<div class="knoepfe"><button data-textbefehl="1" class="stark">'+e(T.ausloesen)+'</button></div>'};
 };
 
+var SB = {};
+BAUER.schaubild = function(k, w){
+  var s = SB[k.quelle+"/"+k.teil];
+  if (!s) { return {klasse:"sbk", inhalt:'<div class="u" style="margin-top:auto">'+e(T.sb_laedt)+'</div>'}; }
+  if (!s.ok) { return {klasse:"sbk", inhalt:'<div class="u" style="margin-top:auto;white-space:normal">'+e(s.meldung||T.sb_weg)+'</div>'}; }
+  return {klasse:"sbk", inhalt:(s.stand ? '<div class="u">'+e(s.stand)+'</div>' : '')+
+    '<div class="sbd<?= $dunkel ? ' theme-dark' : '' ?>"><div class="sb'+(s.alt ? ' sb-alt' : '')+'">'+s.html+'</div></div>'};
+};
+function sb_holen(){
+  if (document.visibilityState !== "visible") { return; }
+  DATEN.kacheln.forEach(function(k, i){
+    if (k.kachel !== "schaubild") { return; }
+    fetch(BASIS+"&aktion=schaubild&seite="+encodeURIComponent(SEITE)+"&kachel="+i, {cache:"no-store"})
+    .then(function(a){ return a.json(); })
+    .catch(function(){ var s = SB[k.quelle+"/"+k.teil]; if (s) { s.alt = 1; } return s || {ok:0}; })
+    .then(function(d){ if (d) { SB[k.quelle+"/"+k.teil] = d; zeichnen(); } });
+  });
+}
+
+/* Bild so hoch wie die Kachel, nie unter 90 Punkte; reicht das nicht, laesst sich blaettern. */
+function sb_passen(d){
+  var a = d.querySelector(".sbd"), s = a && a.firstChild, f = s && s.querySelectorAll(".sb-flaeche,.sb-fluss");
+  if (!f || f.length !== 1) { return; }
+  var h = f[0].offsetHeight + a.clientHeight - s.offsetHeight - 14;
+  s.style.setProperty("--sbh", Math.max(90, h)+"px");
+  if (h > 90 && a.scrollHeight > a.clientHeight) { s.style.setProperty("--sbh", Math.max(90, h + a.clientHeight - a.scrollHeight)+"px"); }
+}
+
 BAUER.generisch = function(k, w){
   var zeilen = [];
   for (var n in w) { if(Object.prototype.hasOwnProperty.call(w,n)) {
@@ -1084,7 +1128,8 @@ function einheit_kurz(f){
 }
 
 function zeichnen(){
-  var raster = document.getElementById("raster");
+  var raster = document.getElementById("raster"), rollen = {};
+  raster.querySelectorAll(".sbd").forEach(function(x){ rollen[x.closest(".k").dataset.i] = x.scrollTop; });
   raster.innerHTML = "";
   DATEN.kacheln.forEach(function(k, i){
     k.einheit_kurz = einheit_kurz(k.einheit);
@@ -1128,6 +1173,8 @@ function zeichnen(){
        .forEach(function(el){ el.disabled = true; });
     }
     raster.appendChild(d);
+    sb_passen(d);
+    if (rollen[i]) { d.querySelector(".sbd") && (d.querySelector(".sbd").scrollTop = rollen[i]); }
   });
 }
 
@@ -2094,7 +2141,8 @@ var RUHE_OHNE = {
   fehlt:     "der Baustein ist weg",
   szene:     "eine Szene hat keinen Zustand",
   abfahrt:   "haengt an keinem Baustein; die Werte stehen auf der Kachel selbst",
-  textbefehl: "loest nur aus und hat keinen Zustand"
+  textbefehl: "loest nur aus und hat keinen Zustand",
+  schaubild: "ein Bild laesst sich nicht auf einen Wert bringen"
 };
 
 var RUHE_KURZ = {
@@ -2305,6 +2353,11 @@ if (ruhe_moeglich()) {
 }
 
 zeichnen();
+if (DATEN.kacheln.some(function(k){ return k.kachel === "schaubild"; })) {
+  sb_holen();
+  setInterval(sb_holen, 30000);
+  document.addEventListener("visibilitychange", sb_holen);
+}
 stand_zeigen({ok:DATEN.ok, weg:DATEN.weg, alter:DATEN.alter, frist:DATEN.frist});
 schleier_setzen();
 if (KONF.sse) { strom_starten(); } else { abfrage_starten(); }

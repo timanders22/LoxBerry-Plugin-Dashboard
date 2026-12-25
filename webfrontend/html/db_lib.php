@@ -27,7 +27,9 @@ if (!function_exists('db_e')) {
  * db_sicherung_beschreibung(). */
 require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit 0.9.52)
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 0.9.52, Regeln/07)
+require_once __DIR__ . '/ms_tls.php';
 
 /* Die Obergrenze der Wartezeit steht GENAU EINMAL: hier. Das Formular in der
  * Oberflaeche liest sie von hier, db_befehl_absetzen() kappt danach. Bis
@@ -244,6 +246,7 @@ function db_vorgaben()
         'ansage_frist'   => 60,
         'ansage_gong'    => 1,
         'meldung'        => meld_vorgaben(db_meld_anlaesse(), db_meld_haken_vorgabe()),     // 0.9.52: Meldungen an SignalBot, ab Werk aus
+        'schaubild'      => schaubild_vorgaben(),
         // Kurzes Ruetteln beim Antippen. Nur Android kann das; wo nicht,
         // passiert nichts.
         'haptik'         => 1,
@@ -682,11 +685,11 @@ function db_ms_eintrag($cfg)
     return is_array($ms) ? $ms : null;
 }
 
-/** Ist tls ein erlaubter Wert? '' oder der Grund (seit 0.9.44, Punkt G1). Nur genau 'auto', 0 und 1 - kein
+/** Ist tls ein erlaubter Wert? '' oder der Grund (seit 0.9.44, Punkt G1). Nur genau 'auto', 0, 1 und 2 - kein
  * true, kein "1", kein 1.0 (dieselbe Regel wie verbindungsart() in bin/dashboard_dienst.py). */
 function db_wert_tls($w)
 {
-    return ($w === 'auto' || $w === 0 || $w === 1) ? '' : db_t('EINST.FEHLER_TLS');
+    return ($w === 'auto' || $w === 0 || $w === 1 || $w === 2) ? '' : db_t('EINST.FEHLER_TLS');
 }
 
 /** Die Verbindung zum Miniserver, wie der Dienst sie waehlt (seit 0.9.44, Punkt G; dieselbe Regel wie
@@ -706,7 +709,7 @@ function db_ms_verbindung($cfg, $eigen_port = null)
     $wahl = array_key_exists('tls', $cfg) ? $cfg['tls'] : 'auto';
     $aus = array('wahl' => $wahl, 'lb_https' => $lb_https, 'tls' => null, 'port' => 0, 'widerspruch' => false);
     if (db_wert_tls($wahl) !== '') { return $aus; }
-    $aus['tls'] = $wahl === 'auto' ? $lb_https : ($wahl === 1);
+    $aus['tls'] = $wahl === 'auto' ? $lb_https : ($wahl === 1 || $wahl === 2);
     if ($eigen_port !== null) {
         $aus['port'] = (int) $eigen_port > 0 ? (int) $eigen_port : 80;
     } elseif ($aus['tls']) {
@@ -3146,7 +3149,7 @@ function db_kacheltypen()
         $aus[$k] = db_kacheltext($k, isset($texte[$k]) ? $texte[$k] : (isset($z['text']) ? $z['text'] : $k));
     }
     // 0.9.49: 'abfahrt' haengt wie 'szene' an keinem Bausteintyp; 0.9.50 ebenso 'textbefehl'.
-    foreach (array('generisch', 'szene', 'abfahrt', 'textbefehl') as $k) {
+    foreach (array('generisch', 'szene', 'abfahrt', 'textbefehl', 'schaubild') as $k) {
         if (!isset($aus[$k])) {
             $aus[$k] = db_kacheltext($k, isset($texte[$k]) ? $texte[$k] : $k);
         }
@@ -3282,6 +3285,170 @@ function db_abfahrt_nutzlast($cfg)
     }
     return array('lage' => 'frisch', 'in_min' => $in_min, 'strecke_km' => $strecke, 'bedarf_km' => $bedarf,
                  'ladewarnung' => $warnung, 'fahrzeuge' => $zeilen, 'unlesbar' => $unlesbar);
+}
+
+/* ---------------- Kachel "Schaubild": ein Bild aus dem Reiter Schaubild eines Plugins auf diesem LoxBerry ----------------
+ * Die Beschreibung liefert das Plugin selbst (schaubild.php --beschreibung, eigener Kindprozess, nur lesend, ohne Regler
+ * und Token); gezeichnet wird mit dem Modul des Dashboards. */
+if (!defined('DB_SB_ALTER')) {
+    define('DB_SB_ALTER', 15);
+    define('DB_SB_FRIST', 8);
+    define('DB_SB_MAX_BYTE', 524288);
+    define('DB_SB_TEIL_MAX', 20);
+}
+
+function db_sb_ordner_gueltig($s)
+{
+    return is_string($s) && preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{0,59}\z/', $s) === 1;
+}
+
+/** array(Modul, Beschreibung) eines Plugin-Ordners oder array('', ''). */
+function db_sb_dateien($o)
+{
+    $h = db_paths()['home'];
+    if (!$h || !db_sb_ordner_gueltig($o)) { return array('', ''); }
+    $linie = $h . '/webfrontend/htmlauth/plugins/' . $o . '/schaubild_linie.php';
+    if (!is_file($linie)) { return array('', ''); }
+    foreach (array('html', 'htmlauth') as $b) {
+        $m = $h . '/webfrontend/' . $b . '/plugins/' . $o . '/schaubild.php';
+        if (is_file($m)) { return array($m, $linie); }
+    }
+    return array('', '');
+}
+
+/** Ordner => Titel aller Plugins, die ein Schaubild mitbringen, nach Titel geordnet. */
+function db_sb_quellen()
+{
+    $h = db_paths()['home'];
+    if (!$h) { return array(); }
+    $titel = array();
+    $pdb = db_json_lesen($h . '/data/system/plugindatabase.json');
+    foreach (isset($pdb['plugins']) && is_array($pdb['plugins']) ? $pdb['plugins'] : array() as $e) {
+        if (is_array($e) && isset($e['folder'], $e['title']) && is_string($e['folder']) && is_string($e['title']) && $e['title'] !== '') { $titel[$e['folder']] = $e['title']; }
+    }
+    $aus = array();
+    foreach ((array) glob($h . '/webfrontend/htmlauth/plugins/*/schaubild_linie.php') as $f) {
+        $o = basename(dirname((string) $f));
+        if (db_sb_dateien($o)[0] !== '') { $aus[$o] = isset($titel[$o]) ? $titel[$o] : $o; }
+    }
+    asort($aus, SORT_NATURAL | SORT_FLAG_CASE);
+    return $aus;
+}
+
+/** Der Stil des Moduls fuer die Anzeigeseite; die Datei liegt nur im angemeldeten Baum. */
+function db_sb_stil()
+{
+    $h = db_paths()['home'];
+    foreach (array($h ? $h . '/webfrontend/htmlauth/plugins/' . db_paths()['plugin'] . '/schaubild.css' : '', dirname(__DIR__) . '/htmlauth/schaubild.css') as $f) {
+        if ($f !== '' && is_file($f)) { return (string) @file_get_contents($f); }
+    }
+    return '';
+}
+
+function db_sb_php()
+{
+    if (in_array(PHP_SAPI, array('cli', 'cli-server'), true) && PHP_BINARY !== '') { return PHP_BINARY; }
+    foreach (array(PHP_BINDIR . '/php' . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION, PHP_BINDIR . '/php', '/usr/bin/php') as $x) {
+        if (@is_executable($x)) { return $x; }
+    }
+    return '';
+}
+
+/** Die Beschreibung im Kindprozess holen: array(Feld|null, Grund). */
+function db_sb_ausfuehren($o)
+{
+    list($modul, $linie) = db_sb_dateien($o);
+    if ($modul === '') { return array(null, 'NICHT_DA'); }
+    $php = db_sb_php();
+    $aus = @tempnam(is_dir(db_paths()['logdir']) ? db_paths()['logdir'] : sys_get_temp_dir(), 'sb_');
+    if ($php === '' || $aus === false || !function_exists('proc_open')) { return array(null, 'STARTET_NICHT'); }
+    $nichts = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+    $um = array_merge(getenv(), array('LBHOMEDIR' => db_paths()['home'], 'LBPPLUGINDIR' => $o, 'LBLANG' => db_sprache()));
+    $rohre = array();
+    $p = @proc_open(array($php, $modul, '--beschreibung', $linie), array(array('file', $nichts, 'r'), array('file', $aus, 'w'), array('file', $nichts, 'w')), $rohre, dirname($linie), $um);
+    if (!is_resource($p)) { @unlink($aus); return array(null, 'STARTET_NICHT'); }
+    $ende = microtime(true) + DB_SB_FRIST;
+    $code = -1;
+    while (true) {
+        $s = proc_get_status($p);
+        if (!$s['running']) { $code = (int) $s['exitcode']; break; }
+        if (microtime(true) > $ende) { proc_terminate($p, 9); break; }
+        usleep(20000);
+    }
+    $frist = $s['running'];
+    proc_close($p);
+    clearstatcache(true, $aus);
+    $roh = (int) @filesize($aus) <= DB_SB_MAX_BYTE ? (string) @file_get_contents($aus) : '';
+    @unlink($aus);
+    if ($frist) { return array(null, 'FRIST'); }
+    $d = json_decode($roh, true);
+    if ($code !== 0 || !is_array($d) || !isset($d['bild']['teile']) || !is_array($d['bild']['teile'])) { return array(null, 'ABBRUCH'); }
+    return array($d, '');
+}
+
+/** Beschreibung eines Plugins, hoechstens DB_SB_ALTER Sekunden alt; Ablage neben dem Protokoll (Arbeitsspeicher). */
+function db_sb_beschreibung($o)
+{
+    if (db_sb_dateien($o)[0] === '') { return array('ok' => 0, 'grund' => 'NICHT_DA'); }
+    $datei = db_paths()['logdir'] . '/schaubild_' . $o . '.json';
+    $frisch = function () use ($datei) {
+        clearstatcache(true, $datei);
+        $d = db_json_lesen($datei);
+        return isset($d['ts'], $d['ok']) && is_int($d['ts']) && abs(time() - $d['ts']) <= DB_SB_ALTER ? $d : null;
+    };
+    $d = $frisch();
+    if ($d !== null) { return $d; }
+    return db_mit_sperre($datei . '.sperre', function () use ($o, $datei, $frisch) {
+        $d = $frisch();
+        if ($d !== null) { return $d; }
+        list($b, $grund) = db_sb_ausfuehren($o);
+        $d = $b === null ? array('ts' => time(), 'ok' => 0, 'grund' => $grund)
+                         : array('ts' => time(), 'ok' => 1, 'titel' => isset($b['titel']) && is_string($b['titel']) ? $b['titel'] : $o, 'bild' => $b['bild']);
+        db_datei_schreiben($datei, (string) json_encode($d, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR), 0600);
+        return $d;
+    });
+}
+
+function db_sb_grund($g)
+{
+    return db_t('SBKACHEL.G_' . (in_array($g, array('NICHT_DA', 'STARTET_NICHT', 'FRIST', 'TEIL_FEHLT'), true) ? $g : 'ABBRUCH'));
+}
+
+/** Die Bilder eines Plugins fuer die Auswahl im Designer: Liste von array(nr, titel). */
+function db_sb_teile($o)
+{
+    $d = db_sb_beschreibung($o);
+    if (empty($d['ok'])) { return array('ok' => 0, 'meldung' => db_sb_grund($d['grund'])); }
+    $aus = array();
+    foreach (array_slice(array_values($d['bild']['teile']), 0, DB_SB_TEIL_MAX) as $i => $t) {
+        $aus[] = array('nr' => $i + 1, 'titel' => is_array($t) && isset($t['titel']) && is_string($t['titel']) ? $t['titel'] : '#' . ($i + 1));
+    }
+    return array('ok' => 1, 'teile' => $aus);
+}
+
+/** Die Nutzlast einer Kachel Schaubild: array(HTTP-Code, Daten). */
+function db_sb_kachel($k)
+{
+    $o = isset($k['quelle']) ? $k['quelle'] : '';
+    $d = db_sb_beschreibung($o);
+    if (empty($d['ok'])) { return array(200, array('ok' => 0, 'grund' => $d['grund'], 'meldung' => db_sb_grund($d['grund']))); }
+    $b = $d['bild'];
+    $nr = isset($k['teil']) ? (int) $k['teil'] : 1;
+    $teile = array_values($b['teile']);
+    if (!isset($teile[$nr - 1]) || !is_array($teile[$nr - 1])) {
+        return array(200, array('ok' => 0, 'grund' => 'TEIL_FEHLT', 'meldung' => isset($b['hinweis']) && is_string($b['hinweis']) && $b['hinweis'] !== '' ? $b['hinweis'] : db_sb_grund('TEIL_FEHLT')));
+    }
+    $L = array('t' => 'db_t', 'titel' => $d['titel']);
+    $alter = isset($b['stand']) && is_int($b['stand']) ? max(0, time() - $b['stand']) : null;
+    $alt = $alter !== null && isset($b['alt_ab']) && is_int($b['alt_ab']) && $alter > $b['alt_ab'];
+    try {
+        $html = schaubild_teil_html($teile[$nr - 1] + array('titel' => ''), 0, $L);
+    } catch (Throwable $e) {
+        db_log('Kachel Schaubild ' . $o . ': ' . get_class($e) . ' ' . $e->getMessage());
+        return array(200, array('ok' => 0, 'grund' => 'ABBRUCH', 'meldung' => db_sb_grund('ABBRUCH')));
+    }
+    return array(200, array('ok' => 1, 'html' => $html, 'alt' => $alt ? 1 : 0,
+        'stand' => $alt ? sprintf(schaubild_t('ALT', $L), schaubild_dauer($alter, $L)) : ''));
 }
 
 /** Die Kacheln einer Seite in genau der Reihenfolge, in der die Anzeige sie
@@ -3523,6 +3690,19 @@ function db_seite_daten($schluessel)
                 'textbefehl' => (isset($k['textbefehl']) && is_string($k['textbefehl'])) ? $k['textbefehl'] : '',
                 'geraet' => (isset($k['geraet']) && is_string($k['geraet'])) ? $k['geraet'] : '',
                 'bereit' => !empty($cfg['alexa_textbefehl_ein']) ? 1 : 0,
+                'werte' => array(), 'befehle' => array(),
+                'nurlesen' => 0, 'gesichert' => 0, 'warnung' => 0,
+                'symbol' => $db_sym,
+            );
+            continue;
+        }
+
+        if ((string) (isset($k['kachel']) ? $k['kachel'] : '') === 'schaubild') {
+            $kacheln[] = array(
+                'uuid' => '', 'titel' => $titel !== '' ? $titel : db_t('SBKACHEL.TITEL'),
+                'kachel' => 'schaubild', 'groesse' => $groesse,
+                'quelle' => isset($k['quelle']) && is_string($k['quelle']) ? $k['quelle'] : '',
+                'teil' => isset($k['teil']) ? (int) $k['teil'] : 1,
                 'werte' => array(), 'befehle' => array(),
                 'nurlesen' => 0, 'gesichert' => 0, 'warnung' => 0,
                 'symbol' => $db_sym,
@@ -4287,6 +4467,7 @@ function db_sicherung_beschreibung()
         $schluessel[$k] = array('fehlt' => 'behalten');
     }
     $schluessel['meldung'] = meld_sicherung_knoten(db_meld_anlaesse(), db_meld_k());     // 0.9.52: fehlt -> behalten
+    $schluessel['schaubild'] = schaubild_sicherung_knoten(array('t' => 'db_t'));
     return array(
         'kennzeichen' => 'dashboard',
         'hinweis' => html_entity_decode(strip_tags(db_t('EINST.SICH_KOPF')), ENT_QUOTES, 'UTF-8'),
@@ -5439,8 +5620,25 @@ function db_seiten_pruefen($roh, $quelle, &$orte = null)
                 if (empty(db_config()['alexa_textbefehl_ein'])) { $tb_h[] = 'dashboard'; }
                 foreach ($tb_h as $tbx) { $tb_hinweis[$tbx][] = $wo; }
             }
+            $sbq = '';
+            $sbt = 1;
+            if ($art === 'schaubild') {
+                $sbq = array_key_exists('quelle', $kk) ? $kk['quelle'] : '';
+                $sbt = array_key_exists('teil', $kk) ? $kk['teil'] : 1;
+                if (is_string($sbt) && preg_match('/^[0-9]{1,2}\z/', $sbt) === 1) { $sbt = (int) $sbt; }
+                foreach (array(array('kachel', $u === '', 'UUID'), array('quelle', db_sb_ordner_gueltig($sbq), 'QUELLE'),
+                               array('teil', is_int($sbt) && $sbt >= 1 && $sbt <= DB_SB_TEIL_MAX, 'TEIL')) as $sbx) {
+                    if (!$sbx[1]) {
+                        $fehler[] = sprintf(db_t('SBKACHEL.F_' . $sbx[2]), $wo, DB_SB_TEIL_MAX);
+                        $orte[] = array($nr, $kn, $sbx[0]);
+                        continue 2;
+                    }
+                }
+                if (db_sb_dateien($sbq)[0] === '') { $hinweise[] = sprintf(db_t('SBKACHEL.H_FEHLT'), $wo, db_e($sbq)); }
+            }
             $neu = array('uuid' => $u, 'titel' => $t, 'kachel' => $art, 'groesse' => $g, 'sichtbar' => $sb);
             if ($sy !== '') { $neu['symbol'] = $sy; }
+            if ($art === 'schaubild') { $neu['quelle'] = $sbq; $neu['teil'] = $sbt; }
             if ($art === 'textbefehl') {
                 $neu['textbefehl'] = $tb_name;
                 if ($tb_geraet !== '') { $neu['geraet'] = $tb_geraet; }
@@ -5519,6 +5717,7 @@ function db_kachel_schluessel($art)
     $b = array('uuid', 'titel', 'kachel', 'groesse', 'sichtbar', 'symbol');
     if ($art === 'szene') { $b[] = 'schritte'; }
     if ($art === 'textbefehl') { $b[] = 'textbefehl'; $b[] = 'geraet'; }     // 0.9.50
+    if ($art === 'schaubild') { $b[] = 'quelle'; $b[] = 'teil'; }
     return $b;
 }
 
@@ -6055,10 +6254,14 @@ function db_entwurf_form($d)
             if (!is_array($k)) { return null; }
             $kn = array();
             // 0.9.50: dazu textbefehl und geraet der Kachel Textbefehl.
-            foreach (array('uuid', 'titel', 'kachel', 'groesse', 'symbol', 'textbefehl', 'geraet') as $f) {
+            foreach (array('uuid', 'titel', 'kachel', 'groesse', 'symbol', 'textbefehl', 'geraet', 'quelle') as $f) {
                 if (!array_key_exists($f, $k) || (($f === 'symbol' || $f === 'geraet') && $k[$f] === null)) { continue; }
                 if (!is_string($k[$f])) { return null; }
                 $kn[$f] = $k[$f];
+            }
+            if (array_key_exists('teil', $k)) {
+                if (!is_int($k['teil']) && !is_string($k['teil'])) { return null; }
+                $kn['teil'] = $k['teil'];
             }
             if (array_key_exists('sichtbar', $k)) {
                 $sb = $k['sichtbar'];
@@ -6089,7 +6292,7 @@ function db_entwurf_form($d)
 function db_entwurf_orte($orte, $entwurf)
 {
     $felder = array('seite', 'schluessel', 'name', 'spalten', 'pin', 'kacheln', 'form',
-                    'titel', 'kachel', 'groesse', 'sichtbar', 'symbol', 'schritte', 'textbefehl', 'geraet');
+                    'titel', 'kachel', 'groesse', 'sichtbar', 'symbol', 'schritte', 'textbefehl', 'geraet', 'quelle', 'teil');
     $aus = array();
     foreach ((array) $orte as $o) {
         if (!is_array($o) || count($o) !== 3 || !isset($o[0], $o[1], $o[2])

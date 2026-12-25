@@ -119,6 +119,10 @@ function db_pruefungen()
             $zeilen[] = db_pruefzeile(1, db_t('TEST.F_ERREICHBAR'),
                 sprintf(db_t('TEST.A_ERREICHBAR'),
                         db_e($ms['adresse']), (int) $ms['port'], (int) $db_alter_s));
+            if ($vb['tls'] !== null) {
+                list($db_zs, $db_zt) = mstls_pruefzeile($ms['adresse'], $ms['port'], $vb['tls'], $vb['wahl'] === 2, 'db_t');
+                $zeilen[] = db_pruefzeile($db_zs, db_t('MSTLS.PRUEF'), db_e($db_zt));
+            }
         } else {
             $zeilen[] = db_pruefzeile(0, db_t('TEST.F_ERREICHBAR'),
                 sprintf(db_t('TEST.A_NICHT_ERREICHBAR'),
@@ -199,7 +203,7 @@ function db_pruefungen()
             // 0.9.49: die Kachel Abfahrt haengt ebenso an keinem Baustein (uuid '').
             if ((string) (isset($k['kachel']) ? $k['kachel'] : '') === 'abfahrt') { continue; }
             // 0.9.50: die Kachel Textbefehl ebenso.
-            if ((string) (isset($k['kachel']) ? $k['kachel'] : '') === 'textbefehl') { continue; }
+            if (in_array((string) (isset($k['kachel']) ? $k['kachel'] : ''), array('textbefehl', 'schaubild'), true)) { continue; }
             $uuid = (string) (isset($k['uuid']) ? $k['uuid'] : '');
             if ($uuid === '' || !isset($bekannt[$uuid])) { $verwaist++; }
         }
@@ -344,7 +348,7 @@ function db_pruefungen()
         $roh = (string) @file_get_contents($ui);
         preg_match_all('/data-ziel="(tab-[a-z0-9]+)"/', $roh, $m1);
         preg_match_all('/id="(tab-[a-z0-9]+)"/', $roh, $m2);
-        preg_match_all("/'([a-z0-9]+)'\s*=>\s*'REITER\./", $roh, $m3);
+        preg_match_all("/'([a-z0-9]+)'\s*=>\s*'(?:REITER\.|SCHAUBILD\.REITER)/", $roh, $m3);
         preg_match('/\^tab-\(([a-z0-9|]+)\)/', $roh, $m4);
         $leiste = array_unique($m1[1]);
         $bereiche = array_unique($m2[1]);
@@ -398,6 +402,9 @@ function db_pruefungen()
     /* 0.9.50: Textbefehle ueber Alexa NG - aus, Alexa NG fehlt, Token fehlt, ausgeschaltet oder n freigegeben; loest
      * nichts aus. */
     $zeilen[] = db_textbefehl_pruefzeile();
+    $zeilen[] = db_sbkachel_pruefzeile();
+    list($sb_ok, $sb_satz) = schaubild_pruefzeile(require __DIR__ . '/schaubild_linie.php');
+    $zeilen[] = db_pruefzeile($sb_ok ? 1 : 0, db_t('SCHAUBILD.PRUEFUNG'), db_e($sb_satz));
     /* Gruppe 12 (0.9.37, Entwurf 3.5): Zustand ueber MQTT, Regel PHP = Python, Namen, Abo-Datei, Praefix,
      * Befehlsbruecke (laeuft? eingerichtet?), Namensfilter, Vorlage MQTT-Befehle, Loxone-Abruf ueber HTTP. */
     foreach (array(array('MQTT.F_WERTE', db_pruef_status_mqtt($cfg)),
@@ -647,6 +654,24 @@ function db_textbefehl_pruefzeile()
     return db_pruefzeile(1, $frage, sprintf(db_t('TEST.A_TB_OK'), count($al['frei']), db_e($al['ordner']), $n,
         $al['geraete'] === null ? db_t('TEST.A_TB_OHNE_GERAETE') : sprintf(db_t('TEST.A_TB_GERAETE'), count($al['geraete'])),
         db_e($al['standard'] !== '' ? $al['standard'] : '–')));
+}
+
+/** Jede Kachel Schaubild: ist das Plugin da, antwortet es, gibt es das gewaehlte Bild? */
+function db_sbkachel_pruefzeile()
+{
+    $n = 0;
+    $fehl = array();
+    foreach (db_seiten() as $s) {
+        foreach (is_array($s) && isset($s['kacheln']) && is_array($s['kacheln']) ? $s['kacheln'] : array() as $k) {
+            if (!is_array($k) || !isset($k['kachel']) || $k['kachel'] !== 'schaubild') { continue; }
+            $n++;
+            $d = db_sb_kachel($k)[1];
+            if (empty($d['ok'])) { $fehl[] = (isset($k['quelle']) && is_string($k['quelle']) ? $k['quelle'] : '?') . ' (' . $d['meldung'] . ')'; }
+        }
+    }
+    $q = count(db_sb_quellen());
+    if ($n === 0) { return db_pruefzeile(-1, db_t('SBKACHEL.F_TEST'), sprintf(db_t('SBKACHEL.A_KEINE'), $q)); }
+    return db_pruefzeile($fehl ? 0 : 1, db_t('SBKACHEL.F_TEST'), $fehl ? sprintf(db_t('SBKACHEL.A_FEHL'), db_e(implode('; ', $fehl))) : sprintf(db_t('SBKACHEL.A_OK'), $n, $q));
 }
 
 function db_pruefungen_html()
