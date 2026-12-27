@@ -30,6 +30,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 0.9.52, Regeln/07)
 require_once __DIR__ . '/ms_tls.php';
+require_once __DIR__ . '/gesund.php';
 
 /* Die Obergrenze der Wartezeit steht GENAU EINMAL: hier. Das Formular in der
  * Oberflaeche liest sie von hier, db_befehl_absetzen() kappt danach. Bis
@@ -428,7 +429,7 @@ function db_json_lesen_streng($pfad, &$lage = null)
 function db_kaputt_melden($pfad, $roh)
 {
     static $gemeldet = array();
-    if (isset($gemeldet[$pfad])) { return; }
+    if (isset($gemeldet[$pfad]) || db_nur_lesen()) { return; }
     $gemeldet[$pfad] = 1;
     $ziel = $pfad . '.kaputt';
     if (!is_file($ziel) || (string) @file_get_contents($ziel) !== (string) $roh) {
@@ -1963,9 +1964,11 @@ function db_dienst_pids()
     return array_values($aus);
 }
 
+/** 1 = soll laufen; auch nach einem gescheiterten Start (bin/dienst.sh nimmt soll_laufen dann zurueck). */
 function db_dienst_soll()
 {
-    return is_file(db_paths()['datadir'] . '/soll_laufen') ? 1 : 0;
+    $d = db_paths()['datadir'];
+    return is_file($d . '/soll_laufen') || is_file($d . '/start_gescheitert') ? 1 : 0;
 }
 
 /**
@@ -1997,7 +2000,7 @@ function db_upgrade_marke()
         return array(1, 0, -1, $f);
     }
     $alter = time() - (int) $roh;
-    return array(1, ($alter >= 0 && $alter <= 3600) ? 1 : 0, (int) $roh, $f);
+    return array(1, ($alter >= -300 && $alter <= 3600) ? 1 : 0, (int) $roh, $f);
 }
 
 /** $befehl ist 'start', 'stop' oder 'restart'. Rueckgabe: array(ok, Ausgabe) */
@@ -2726,74 +2729,16 @@ function db_v2_gateway_fassung($home)
     return 0;
 }
 
-/**
- * Die Abos des MQTT-Gateways V2 aus config/system/subscriptions.json (Subscriptions[].Id je Thema, Noncached):
- * array(Thema => Noncached ja/nein), null = nicht lesbar. Form wie MGiSmart 1.1.28 mg_v2_abos() und Govee 0.9.30
- * gv_mqtt_v2_haken_lage(); die Datei liest db_v2_haken_lage().
- */
+/** Die angehakten Themen des MQTT-Gateways V2 (gesund.php): Thema => Noncached, null = nicht lesbar. */
 function db_v2_abos($daten)
 {
-    if (!is_array($daten)) {
-        return null;
-    }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($daten[$s]) && is_array($daten[$s])) {
-            $liste = $daten[$s];
-            break;
-        }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) {
-            continue;
-        }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) {
-                $id = $e[$k];
-                break;
-            }
-        }
-        if ($id === '') {
-            continue;
-        }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-            }
-        }
-        $abo[$id] = $nc;
-    }
-    return $abo;
+    return gesund_abos($daten);
 }
 
-/**
- * Soll gegen Ist, rein (liest nichts): array(1|0, fehlt[], noncached_fehlt[], noncached_zu_viel[], angehakt, soll).
- * Soll je Zeile array('thema' => volles Thema, 'name' => Gateway-Name, 'noncached' => bool). Noncached wird in
- * beide Richtungen verglichen: fehlt es, reicht das Gateway einen gleichen Wert nicht weiter (nach einem Neustart
- * des Miniservers bliebe der Eingang stehen); steht es zu viel, geht jeder Wert erneut an den Miniserver.
- */
+/** Soll gegen Ist (gesund.php): array(1|0, fehlt, noncached_fehlt, noncached_zu_viel, angehakt, soll). */
 function db_v2_haken_abgleich(array $soll, array $abo)
 {
-    $fehlt = array();
-    $nc_fehlt = array();
-    $nc_zuviel = array();
-    $da = 0;
-    foreach ($soll as $e) {
-        if (!array_key_exists($e['thema'], $abo)) {
-            $fehlt[] = $e['name'];
-            continue;
-        }
-        $da++;
-        if ($e['noncached'] && !$abo[$e['thema']]) {
-            $nc_fehlt[] = $e['name'];
-        } elseif (!$e['noncached'] && $abo[$e['thema']]) {
-            $nc_zuviel[] = $e['name'];
-        }
-    }
-    return array(($fehlt || $nc_fehlt || $nc_zuviel) ? 0 : 1, $fehlt, $nc_fehlt, $nc_zuviel, $da, count($soll));
+    return gesund_haken_abgleich($soll, $abo);
 }
 
 /**
@@ -2860,6 +2805,43 @@ function db_v2_haken_zeile($cfg)
 {
     list($s, $t) = db_v2_haken_lage($cfg);
     return array($s === 2 ? -1 : $s, db_e($t));
+}
+
+/** true: in diesem Aufruf legt das Lesen einer beschaedigten Datei keine Abschrift an (Healthcheck). */
+function db_nur_lesen($setzen = null)
+{
+    static $an = false;
+    if ($setzen !== null) { $an = (bool) $setzen; }
+    return $an;
+}
+
+/** Die Fakten fuer den Healthcheck (gesund.php); schreibt nichts. */
+function db_gesund_lage()
+{
+    $p = db_paths();
+    $cfg = db_config();
+    $laeuft = (bool) db_dienst_pids();
+    $soll = db_dienst_soll() === 1;
+    $ms = db_miniserver();
+    $a = db_abbild();
+    $alter = db_alter($a);
+    $b = array(gesund_b_konfig(in_array(db_config_lage(), array('kaputt', 'unlesbar'), true)), gesund_b_dienst($soll, $laeuft));
+    if ($soll || $laeuft) {
+        $b[] = gesund_b_miniserver((bool) $ms);
+        if ($ms) {
+            $b[] = gesund_b_fehlt(array_filter(array($ms['benutzer'] === '' ? db_t('EINST.L_ZBENUTZER') : '',
+                $ms['passwort_da'] ? '' : db_t('EINST.L_ZPASSWORT'))));
+        }
+        if ($laeuft) {
+            // Beim Wechsel zwischen WebSocket und HTTP pausiert der Dienst bis zu zwei Minuten.
+            $werte = gesund_b_alter('WERTE', $alter, max(600, db_frist($a, $cfg)), null, gesund_dateialter($p['datadir'] . '/dienst.pid'));
+            $b[] = $werte;
+            if ($werte === null && isset($a['weg']) && $a['weg'] === 'http') { $b[] = array(6, db_t('GESUND.HTTP')); }
+        }
+    }
+    $mqtt = (int) $cfg['mqtt_ein'] === 1;
+    return array('bereit' => $soll || $laeuft, 'befunde' => $b, 'gut' => gesund_gut('WERTE', $alter),
+        'mqtt' => $mqtt ? 'udp' : '', 'haken' => $mqtt ? db_v2_haken_soll($cfg) : null);
 }
 
 /** Abo-Datei fuer das Gateway V1: liegt sie und passt sie zum Praefix? */

@@ -13,6 +13,8 @@
 # [upgrade_daten] upgrade_daten.sh (neben diesem Skript) den ganzen Datenordner.
 UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
 [ -f "$(dirname "$0")/upgrade_daten.sh" ] || { echo "<FAIL> Der Baustein upgrade_daten.sh fehlt neben $(basename "$0") - das Paket ist unvollstaendig, nichts angefasst."; exit 2; }
+# [upgrade_daten] Einstellungen und Dienstmerker festhalten; nach einem abgebrochenen Update zuerst dessen Stand herstellen.
+. "$(dirname "$0")/upgrade_daten.sh" && upgrade_daten_anfang "$UPGD_ORDNER" "$UPGD_WURZEL" "$(dirname "$0")"
 
 ARGV3=$3
 ARGV5=$5
@@ -250,7 +252,9 @@ LIEF_VORHER=0
 # damit bei jedem Update einen angehaltenen Dienst - auch bei einem, den
 # der Betreiber laengst selbst gestoppt hatte. Gemessen 11.09.2026.
 if [ -x "$DIENST" ]; then
+    DB_GESCHEITERT=$(cat "$BASE/data/plugins/$PFOLDER/start_gescheitert" 2>/dev/null)
     "$DIENST" stop >/dev/null 2>&1
+    [ -n "$DB_GESCHEITERT" ] && echo "$DB_GESCHEITERT" 2>/dev/null > "$BASE/data/plugins/$PFOLDER/start_gescheitert"
     if [ "$LIEF_VORHER" = "1" ]; then
         echo "<INFO> Laufender Dienst ueber dienst.sh angehalten (Sollmerker entfernt)."
     else
@@ -464,7 +468,12 @@ LANG_SICHER="$BASE/data/plugins/$PFOLDER.upgrade_sicherung"
 mkdir -p "$LANG_SICHER" 2>/dev/null
 chmod 0700 "$LANG_SICHER" 2>/dev/null
 # Der Sollmerker faehrt neben dem Ordner mit - derselbe Weg wie der Verlauf.
-[ "$LIEF_VORHER" = "1" ] && : > "$LANG_SICHER/lief_vorher"
+if [ "$LIEF_VORHER" = "1" ]; then
+    : > "$LANG_SICHER/lief_vorher"
+elif [ -f "$LANG_SICHER/lief_vorher" ] && [ -n "${upgd_heil:-}" ]; then
+    rm -f "$LANG_SICHER/lief_vorher"
+    echo "<INFO> Der Dienst wurde seit dem abgebrochenen Update angehalten - er bleibt aus."
+fi
 # 0.9.42 (DB-2): tafel.json und tafel_ziele.json tragen die laufenden Nummern der Tafelbefehle. Gingen sie verloren, zaehlte
 # der Server ab 1, und eine offene Tafel verwarf jeden Befehl, bis die alte Nummer wieder erreicht war.
 for LANG_F in verlauf.json tafeln.json ansagen.json tafel.json tafel_ziele.json; do

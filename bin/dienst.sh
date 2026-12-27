@@ -124,6 +124,7 @@ PLOG="$LBHOMEDIR/log/plugins/$PNAME"
 PCONFIG="$LBHOMEDIR/config/plugins/$PNAME"
 PID="$PDATA/dienst.pid"
 SOLL="$PDATA/soll_laufen"
+GESCHEITERT="$PDATA/start_gescheitert"
 # Die Marke "Aktualisierung laeuft". Sie liegt NEBEN dem Datenordner, weil
 # purge_installation data/plugins/<ordner>/ beim Upgrade restlos abraeumt
 # (Regeln/06) - im Ordner waere sie genau dann fort, wenn sie gebraucht wird.
@@ -179,6 +180,11 @@ fi
 # 'status' legte damit Ordner an, und zwar im geratenen Pfad (siehe oben).
 ordner_anlegen() {
     mkdir -p "$PDATA" "$PLOG" 2>/dev/null
+}
+
+start_gescheitert_merken() {
+    ordner_anlegen
+    date +%s 2>/dev/null > "$GESCHEITERT"
 }
 
 # Zeitgrenze fuer die einmaligen Betriebsarten. 'timeout' gehoert zu
@@ -291,7 +297,7 @@ marke_sperrt() {
     SEIT=$(cat "$MARKE" 2>/dev/null)
     case "$SEIT" in ''|*[!0-9]*) return 1 ;; esac
     ALTER=$((JETZT - SEIT))
-    [ "$ALTER" -lt 0 ] && return 1
+    [ "$ALTER" -lt -300 ] && return 1
     [ "$ALTER" -le 3600 ]
 }
 
@@ -364,6 +370,7 @@ starten() {
         # Nummer ist argumentweise geprueft - eine ungepruefte Nummer aus einer
         # Mustersuche darf hier nie hinein.
         echo "$ERSTE" > "$PID" 2>/dev/null
+        rm -f "$GESCHEITERT" "$PDATA.upgrade_anfang/merker/"*
         echo "laeuft bereits (PID $ERSTE)"
         return 0
     fi
@@ -373,8 +380,7 @@ starten() {
     # gemessen, dort Fall A6). Rueckgabewert 0: eine laufende Aktualisierung
     # ist kein Fehlschlag.
     if marke_sperrt; then
-        echo "Eine Aktualisierung dieses Plugins laeuft - der Dienst wird jetzt nicht gestartet."
-        echo "Lief er vor der Aktualisierung, startet die Installation ihn am Ende selbst wieder."
+        echo "Eine Aktualisierung dieses Plugins laeuft - jetzt wird nichts gestartet. Lief der Dienst vorher und wurde er seitdem nicht angehalten, startet ihn die Installation am Ende selbst; sonst danach erneut starten."
         return 0
     fi
     # Die Meldung muss sagen, was wirklich fehlt. Bis 0.9.5 stand hier
@@ -385,10 +391,12 @@ starten() {
         echo "FEHLER: Auf diesem System ist kein python3 zu finden - weder unter"
         echo "        $PBIN/venv/bin/python3 noch im Suchpfad."
         echo "        Abhilfe:  sudo apt-get install -y python3 python3-venv"
+        start_gescheitert_merken
         return 1
     fi
     if [ ! -f "$SKRIPT" ]; then
         echo "FEHLER: $SKRIPT fehlt. Plugin neu installieren."
+        start_gescheitert_merken
         return 1
     fi
     if [ ! -f "$PCONFIG/dashboard.json" ]; then
@@ -406,6 +414,7 @@ starten() {
     echo $! > "$PID"
     sleep 1
     if laeuft; then
+        rm -f "$GESCHEITERT" "$PDATA.upgrade_anfang/merker/"*
         echo "gestartet (PID $(cat "$PID"), $PYQUELLE)"
         return 0
     fi
@@ -413,6 +422,7 @@ starten() {
     # minuetliche Waechter den Start jede Minute erneut - dauerhaft, mit rund
     # 2.880 Logzeilen am Tag, waehrend die Oberflaeche "gestoppt" zeigt.
     rm -f "$SOLL"
+    start_gescheitert_merken
     echo "FEHLER: Start fehlgeschlagen - siehe $LOGDATEI"
     echo "        Letzte Zeilen:"
     tail -n 5 "$LOGDATEI" 2>/dev/null | sed 's/^/        /'
@@ -421,7 +431,8 @@ starten() {
 }
 
 anhalten() {
-    rm -f "$SOLL"
+    rm -f "$SOLL" "$GESCHEITERT"
+    [ -n "${UPGD_LAEUFT:-}" ] || rm -f "$PDATA.upgrade_anfang/merker/"* "$PDATA.upgrade_daten/daten/soll_laufen" "$PDATA.upgrade_sicherung/lief_vorher"
     # ALLE eigenen Dienste, nicht nur den aus der PID-Datei.
     ZIEL=$(dienste)
     if [ -z "$ZIEL" ]; then
@@ -460,6 +471,10 @@ case "$1" in
     start)   starten ;;
     stop)    anhalten ;;
     restart)
+        if marke_sperrt; then
+            echo "Eine Aktualisierung dieses Plugins laeuft - der Dienst wurde nicht angefasst. Lief er vorher und wurde er seitdem nicht angehalten, startet ihn die Installation am Ende selbst; sonst danach erneut starten."
+            exit 0
+        fi
         # O18 (Durchgang 29.09.2026): scheitert das Anhalten, wird nicht
         # gestartet, und der Aufruf endet mit 1. Bis 0.9.25 meldete starten()
         # danach "laeuft bereits" mit Rueckgabewert 0, und die Oberflaeche
