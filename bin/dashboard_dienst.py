@@ -53,6 +53,7 @@ from lox_client import Miniserver, LoxFehler, LoxZeit, selbstpruefung   # noqa: 
 import tafel_mqtt                                              # noqa: E402
 import status_mqtt                                             # noqa: E402
 import haus_mqtt                                               # noqa: E402
+from meld_merker import merker_wartet                          # noqa: E402
 
 
 def lb_wurzel_ermitteln():
@@ -1161,12 +1162,18 @@ def abo_datei_anlegen(cfg: dict) -> bool:
 # ---------------------------------------------------------------------------
 # 0.9.52: Statusmeldungen an SignalBot (Entscheidung des Hausherrn 24.11.2026, F2 "Ja, ab Werk aus")
 #
-# Der Dienst gibt nur den STAND weiter - Verbindung zum Miniserver (1/0) und je benannte Tafel (1/0) -, und nur, wenn
-# er sich im Speicher geaendert hat, in einem eigenen Faden (die Quittung von SignalBot darf keine Schleife aufhalten).
+# Der Dienst gibt nur den STAND weiter - Werte vom Miniserver (1/0) und je benannte Tafel (1/0, -1 keine Aussage) -,
+# und nur, wenn er oder die Konfiguration sich geaendert hat oder eine Meldung auf das Ende der Sperre wartet, in einem
+# eigenen Faden (die Quittung von SignalBot darf keine Schleife aufhalten). "Weg" heisst: seit MS_WEG_S keine Werte, gezaehlt
+# fruehestens ab dem Start des Dienstes und dem Einschalten der Meldung.
 # Merker, Block, Haken, Sperre, Bremse und Versand stehen in db_meld_flanke() (db_lib.php, gemeinsames Modul
 # meldung.php). Ins Protokoll kommt nur das Ergebnis, nie ein Text.
 # ---------------------------------------------------------------------------
 _MELD_STAND: dict = {}
+_MELD_ZULETZT: dict = {}
+_MELD_OFFEN: dict = {}     # ohne Antwort: erster und letzter Versuch
+MS_WEG_S = 600     # wie die Grenze fuer WERTE in db_gesund_lage()
+_MELD_AB = dict.fromkeys(("miniserver", "tafel"), time.monotonic())     # eingeschaltet seit (anfangs der Start), None = aus
 _MELD_CODE = ("putenv('LBHOMEDIR=' . $argv[2]); putenv('LBPPLUGINDIR=' . $argv[3]); require $argv[1]; "
               "exit(db_meld_bruecke());")
 
@@ -1195,15 +1202,44 @@ def meld_ausfuehren(auftrag: dict) -> str:
         _LOG.warning("Meldung an SignalBot: Rueckgabe %s, Ausgabe %r", r.returncode, zeile[:80])
     elif "ERGEBNIS=nichts" not in zeile and "ERGEBNIS=aus" not in zeile:
         _LOG.info("Meldung an SignalBot: %s", zeile[8:80])
+    if zeile.startswith("MELDUNG;") and _MELD_STAND.get(auftrag["was"], ({},))[0] == auftrag["stand"]:
+        _MELD_OFFEN.pop(auftrag["was"], None)
+    if "ERGEBNIS=aus" in zeile:
+        _MELD_AB[auftrag["was"]] = None
+    elif _MELD_AB[auftrag["was"]] is None:
+        _MELD_AB[auftrag["was"]] = time.monotonic()
     return zeile
 
 
+def meld_wartet() -> bool:
+    return bool(merker_wartet(DATADIR))
+
+
+def noch_warten(seit: float, zuletzt: float, jetzt: float) -> bool:
+    """Neuer Versuch nach einer Minute, dann verdoppeln sich die Abstaende bis 15 Minuten."""
+    return 0 <= jetzt - zuletzt < min(900, max(60, zuletzt - seit))
+
+
 def meld_flanke(was: str, stand: dict, grund: str = "", faden: bool = True) -> bool:
-    """Den Stand weitergeben, wenn er sich geaendert hat. Rueckgabe: weitergegeben?"""
-    stand = {str(n): (1 if w else 0) for n, w in stand.items()}
-    if _MELD_STAND.get(was) == stand:
-        return False
-    _MELD_STAND[was] = stand
+    """Den Stand weitergeben, wenn er oder die Konfiguration sich geaendert hat, jede Minute, solange eine Meldung auf
+    das Ende der Sperre oder auf den Broker wartet, und erneut, wenn die Antwort ausblieb. Solange die Meldung kuerzer
+    eingeschaltet ist als ihre Frist, gilt eine Stoerung als "keine Aussage".
+    Rueckgabe: weitergegeben?"""
+    ab, jetzt = _MELD_AB[was], time.monotonic()
+    neu = ab is None or jetzt - ab < (MS_WEG_S if was == "miniserver" else status_mqtt.TAFEL_AUS_S)
+    stand = {str(n): (w if w == 1 or (w == 0 and not neu) else -1) for n, w in stand.items()}
+    try:
+        cfg_zeit = os.stat(DATEI_CONFIG).st_mtime_ns
+    except OSError:
+        cfg_zeit = 0
+    if _MELD_STAND.get(was) == (stand, cfg_zeit):
+        if was in _MELD_OFFEN:
+            if noch_warten(*_MELD_OFFEN[was], jetzt):
+                return False
+        elif ab is None or jetzt - _MELD_ZULETZT[was] < 50 or not meld_wartet():
+            return False
+    _MELD_STAND[was], _MELD_ZULETZT[was] = (stand, cfg_zeit), jetzt
+    _MELD_OFFEN[was] = (_MELD_OFFEN.get(was, (jetzt, 0))[0], jetzt)
     auftrag = {"was": was, "stand": stand, "grund": str(grund or "")[:300]}
     if faden:
         import threading  # noqa: PLC0415
@@ -1232,9 +1268,15 @@ class Dienst:
         self.laeuft = True
         self.ms: Miniserver | None = None
         self.umleitung_gemeldet = False      # G4 (0.9.44): die klare Zeile einmal je Lauf
+        self._werte_seit = time.monotonic()  # letzte Werte vom Miniserver, anfangs der Start
 
     def anhalten(self, *_a) -> None:
         self.laeuft = False
+
+    def _ms_weg(self, grund: str) -> None:
+        """Ein Versuch ist gescheitert: melden erst, wenn seit MS_WEG_S keine Werte kamen."""
+        if time.monotonic() - self._werte_seit >= MS_WEG_S:
+            meld_flanke("miniserver", {"miniserver": 0}, grund)
 
     def _bauen(self, cfg: dict) -> tuple[Miniserver, str]:
         """Ein Client-Objekt aus der Konfiguration - ohne zu verbinden."""
@@ -1317,13 +1359,14 @@ class Dienst:
                 letzter_verlauf = 0.0
                 _LOG.info("Verbunden. %d Bausteine, %d Zustaende.",
                           len(struktur.get("bausteine") or []), len(ms.zustaende))
-                meld_flanke("miniserver", {"miniserver": 1})     # 0.9.52: Verbindung steht (Meldung an SignalBot)
                 wartezeit = 5
                 letzte_pruefung = 0.0
                 letztes_abbild = ""
                 letztes_schreiben = 0.0
                 letzter_zustand = 0.0
                 while self.laeuft and ms.verbunden:
+                    self._werte_seit = time.monotonic()
+                    meld_flanke("miniserver", {"miniserver": 1})
                     await warteschlange(ms, struktur)
                     # Nur schreiben, wenn sich etwas geaendert hat. Bei einem
                     # Takt von 2 s waeren es sonst rund 86.000 Schreibvorgaenge
@@ -1385,8 +1428,6 @@ class Dienst:
                 # oder Anhalten. Das Abbild sagt es, bevor es jemand liest.
                 abbild_gestoert("Der Dienst wurde angehalten." if not self.laeuft
                                 else "Die Verbindung zum Miniserver ist abgerissen.")
-                if self.laeuft:     # 0.9.52: Abriss (Meldung an SignalBot); ein Anhalten ist kein Abriss
-                    meld_flanke("miniserver", {"miniserver": 0}, "Die Verbindung zum Miniserver ist abgerissen.")
             except asyncio.CancelledError:
                 if ms is not None:
                     await ms.schliessen()
@@ -1399,7 +1440,7 @@ class Dienst:
                 json_schreiben(DATEI_ZUSTAND, {"ok": 0, "ts": int(time.time()),
                                                "weg": "", "fehler": grund})
                 abbild_gestoert(grund)
-                meld_flanke("miniserver", {"miniserver": 0}, grund)     # 0.9.52: keine Verbindung (Meldung an SignalBot)
+                self._ms_weg(grund)
                 if int(cfg.get("http_rueckfall") or 0):
                     await self.http_weg(cfg, tabelle)
             finally:
@@ -1533,6 +1574,8 @@ class Dienst:
                         return
                 else:
                     fehler = 0
+            self._werte_seit = time.monotonic()
+            meld_flanke("miniserver", {"miniserver": 1})
             json_schreiben(DATEI_ABBILD, abbild_bauen(ms, index, ok=1))
             json_schreiben(DATEI_ZUSTAND, {
                 "ok": 1, "ts": int(time.time()), "weg": "http",

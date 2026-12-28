@@ -4,7 +4,7 @@ Liest die Struktur des **Loxone Miniservers** aus und baut daraus per
 Drag-and-Drop moderne Kachel-Dashboards, die sich auf jedem Tablet ohne
 Loxone-App aufrufen lassen.
 
-> **Fassung 0.9.57 — Anmeldung und Befehle sind am Gerät gemessen.** Am
+> **Fassung 0.9.58 — Anmeldung und Befehle sind am Gerät gemessen.** Am
 > 07.09.2026 an einem Miniserver mit Firmware 17.2.8.28 nachgemessen:
 > Anmeldung (Hashverfahren des Benutzers SHA1), Wiederanmeldung mit
 > gespeichertem Token, die Strukturdatei (666 Bausteine, 3610 Zustände), der
@@ -23,6 +23,19 @@ Loxone-App aufrufen lassen.
 > einem Fehler des Anwenders klingt. Dazu löste eine Szene hinter einer
 > unsichtbaren Kachel die **falsche** Szene aus. Beides steht auf der
 > Release-Seite zu `v0.9.13`.
+
+## Neu in 0.9.58
+
+- **„Verbindung zum Miniserver verloren“ kommt erst nach 10 Minuten ohne Werte**, zur selben Zeit wie im Healthcheck. Bisher meldete das Plugin jeden Abriss sofort an SignalBot, auch wenn die Verbindung nach fünf Sekunden wieder stand, und ebenso den ersten vergeblichen Versuch nach einem Neustart des LoxBerry. Liefert der HTTP-Rückfall Werte, kommt keine Meldung; nach einem gemeldeten Ausfall gilt die Verbindung damit als wieder da, und ein weiterer Ausfall wird erneut gemeldet.
+- **Tafeln nach einem Neustart:** Eine Tafel gilt frühestens als still, wenn der Dienst selbst länger als 5 Minuten läuft. Bisher meldete das Plugin nach einem längeren Stillstand oder Update jede benannte Tafel als ausgefallen und kurz darauf als zurück.
+- „Wieder da“ kommt nur noch, wenn die Störung vorher gemeldet wurde.
+- Wer die Meldungen an SignalBot einschaltet, während der Dienst läuft, bekommt schon die nächste Störung gemeldet; bisher fehlte die erste. Besteht beim Einschalten schon eine Störung, kommt ihre Meldung einmal: nach 10 Minuten für den Miniserver, nach 5 Minuten für eine Tafel. Dasselbe gilt für einen einzelnen Haken und für einen Miniserver, der vom ersten Start an nicht erreichbar ist.
+- **Ansagen und SignalBot:** Tritt dieselbe Störung nach einer Entwarnung bald wieder ein und hält an, kommt die zweite Meldung, sobald die eingestellte Sperre („Dieselbe Meldung frühestens wieder nach“) vorbei ist; bisher blieb sie aus.
+- **Dienst angehalten:** Wer den Dienst im Reiter *Einstellungen* anhält und später wieder startet, bekommt eine Störung, die dann noch besteht, neu gemeldet. Bisher blieb sie still, oder es kam eine Entwarnung zu der alten Störung.
+- **Zwei Tafeln mit demselben Namen:** Fällt eine davon aus, meldet das Plugin den Namen jetzt als ausgefallen, in der Tafelliste, im Reiter *Test*, über MQTT und an SignalBot. Bisher verdeckte die andere Tafel den Ausfall. Es zählt, wer mindestens eine halbe Stunde neben der anderen lief; ein kurz geöffnetes Telefon oder ein ausgetauschtes Tablet löst nichts aus.
+- **SignalBot ohne Broker:** Ist der MQTT-Broker gerade nicht erreichbar, holt das Plugin die Meldung nach, sobald er wieder da ist, auch „Wieder da“. Bisher ging sie verloren.
+- **LoxBerry gerade überlastet:** Nimmt der LoxBerry eine Nachricht an SignalBot nicht an, etwa kurz nach einem Stromausfall, versucht es das Plugin in wachsendem Abstand erneut, auch nach einem Neustart. Bisher ging die Meldung dann verloren.
+- **Healthcheck bei voller oder gesperrter Speicherkarte:** Lassen sich Daten- oder Konfigurationsordner des Plugins nicht beschreiben, nennt der Healthcheck das jetzt als Warnung.
 
 ## Neu in 0.9.57
 

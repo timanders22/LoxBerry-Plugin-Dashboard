@@ -911,13 +911,15 @@ function db_tafel_lesen()
  * Tafelliste: jede offene Tafel meldet sich mit aktion=melden (alle 60 s). tafeln.json traegt Name oder Kennung, letzte
  * Meldung, aktive Seite und den Stand des Wake Lock - nie eine IP-Adresse. Laenge begrenzt: hoechstens DB_TAFEL_MAX_NAMEN
  * benannte und DB_TAFEL_MAX_UNBENANNT unbenannte; unbenannte fallen nach DB_TAFEL_UNBENANNT_S von selbst heraus.
- * Ausgefallen ist eine benannte Tafel nach DB_TAFEL_AUS_S ohne Meldung. Dieselbe Regel rechnet bin/status_mqtt.py. */
+ * Ausgefallen ist eine benannte Tafel nach DB_TAFEL_AUS_S ohne Meldung; tragen mehrere Geraete den Namen (db_tafel_geraete()),
+ * zaehlt das stillste. Dieselbe Regel rechnet bin/status_mqtt.py. */
 if (!defined('DB_TAFEL_AUS_S')) { define('DB_TAFEL_AUS_S', 300); }
 if (!defined('DB_TAFEL_MELDE_S')) { define('DB_TAFEL_MELDE_S', 60); }
 if (!defined('DB_TAFEL_MAX_NAMEN')) { define('DB_TAFEL_MAX_NAMEN', 24); }
 if (!defined('DB_TAFEL_MAX_UNBENANNT')) { define('DB_TAFEL_MAX_UNBENANNT', 16); }
 if (!defined('DB_TAFEL_UNBENANNT_S')) { define('DB_TAFEL_UNBENANNT_S', 3600); }
 if (!defined('DB_TAFEL_WEG_S')) { define('DB_TAFEL_WEG_S', 3600); }
+if (!defined('DB_TAFEL_NEBEN_S')) { define('DB_TAFEL_NEBEN_S', 1800); }
 
 /** Ein Tafelname: streng, VOR jeder Umwandlung. "alle" und "unbenannt" sind vergeben. */
 function db_tafel_name_gueltig($n)
@@ -966,6 +968,28 @@ function db_tafeln_kuerzen(array $d, $jetzt)
 }
 
 /**
+ * Die Geraete eines Namens: Kennung => letzte Meldung. Als mehrere (zahl) gelten sie, wenn sie DB_TAFEL_NEBEN_S lang zugleich
+ * senden - ein kurz geoeffnetes Telefon oder ein ausgetauschtes Tablet zaehlt nicht. stillste: letzte Meldung des stillsten.
+ */
+function db_tafel_geraete(array $e, $jetzt)
+{
+    arsort($e['geraete']);
+    $da = count(array_filter($e['geraete'], function ($t) use ($jetzt) { return $jetzt - (int) $t <= DB_TAFEL_AUS_S; }));
+    if ($da <= $e['zahl']) {
+        unset($e['seit']);
+    } elseif (!isset($e['seit'])) {
+        $e['seit'] = $jetzt;
+    } elseif ($jetzt - (int) $e['seit'] >= DB_TAFEL_NEBEN_S) {
+        $e['zahl'] = $da;
+        unset($e['seit']);
+    }
+    $e['geraete'] = array_slice($e['geraete'], 0, max($da, $e['zahl']), true);
+    unset($e['stillste']);
+    if ($e['zahl'] > 1) { $e['stillste'] = (int) min(array_slice($e['geraete'], 0, $e['zahl'])); }
+    return $e;
+}
+
+/**
  * Die Meldung einer Tafel (aktion=melden). Rueckgabe array(HTTP-Code, Antwort). Nimmt nur, was den Mustern genuegt; keine
  * IP-Adresse, kein Browsername. Unveraendert und juenger als 20 s: kein Schreiben (eine Tafel, die neu laedt, meldet
  * sich sofort wieder).
@@ -998,6 +1022,13 @@ function db_tafel_melden($tafel, $kennung, $seite, $wl, $api, $sc, $falsch, $jet
     $datei = db_tafeln_datei();
     return db_mit_sperre(db_paths()['datadir'] . '/tafeln.sperre', function () use ($name, $k, $e, $falsch, $jetzt, $datei) {
         $d = db_tafeln_kuerzen(db_tafeln_lesen(), $jetzt);
+        foreach ($d['namen'] as $n => $x) {     // umbenannt: das Geraet zaehlt unter dem alten Namen nicht mehr mit
+            if ($n !== $name && $k !== '' && isset($x['geraete'][$k], $x['zahl']) && $x['zahl'] > 1) {
+                unset($x['geraete'][$k]);
+                $x['zahl']--;
+                $d['namen'][$n] = db_tafel_geraete($x, $jetzt);
+            }
+        }
         if ($name !== '') {
             $alt = isset($d['namen'][$name]) ? $d['namen'][$name] : null;
             if ($alt === null && count($d['namen']) >= DB_TAFEL_MAX_NAMEN) {
@@ -1011,11 +1042,16 @@ function db_tafel_melden($tafel, $kennung, $seite, $wl, $api, $sc, $falsch, $jet
             } elseif ($alt !== null && isset($alt['doppelt']) && $jetzt - (int) $alt['doppelt'] <= DB_TAFEL_AUS_S) {
                 $e['doppelt'] = (int) $alt['doppelt'];
             }
+            $e['geraete'] = isset($alt['geraete']) && is_array($alt['geraete']) ? $alt['geraete'] : array();
+            $e['zahl'] = isset($alt['zahl']) ? max(1, (int) $alt['zahl']) : 1;
+            if (isset($alt['seit'])) { $e['seit'] = (int) $alt['seit']; }
+            if ($k !== '') { $e['geraete'][$k] = $jetzt; }
+            $e = db_tafel_geraete($e, $jetzt);
             if ($alt !== null && $jetzt - (int) $alt['ts'] < 20 && !isset($d['weg'][$name])) {
                 $vgl = $alt;
-                unset($vgl['ts']);
+                unset($vgl['ts'], $vgl['geraete'], $vgl['stillste']);
                 $neu = $e;
-                unset($neu['ts']);
+                unset($neu['ts'], $neu['geraete'], $neu['stillste']);
                 if ($vgl == $neu) { return array(200, array('ok' => 1)); }
             }
             $d['namen'][$name] = $e;
@@ -1088,11 +1124,12 @@ function db_tafeln_lage($d = null, $jetzt = null)
     foreach (array('namen', 'unbenannt') as $art) {
         foreach ($d[$art] as $k => $e) {
             $k = (string) $k;
-            $alter = max(0, $jetzt - (int) $e['ts']);
+            $ts = isset($e['stillste']) ? (int) $e['stillste'] : (int) $e['ts'];
+            $alter = max(0, $jetzt - $ts);
             $still = $alter > DB_TAFEL_AUS_S;
             $aus['zeilen'][] = array(
                 'name' => $art === 'namen' ? $k : '', 'kennung' => $art === 'namen' ? '' : $k,
-                'ts' => (int) $e['ts'], 'alter' => $alter, 'aus' => $still,
+                'ts' => $ts, 'alter' => $alter, 'aus' => $still, 'offen' => $jetzt - (int) $e['ts'] <= DB_TAFEL_AUS_S,
                 'seite' => isset($e['seite']) ? (string) $e['seite'] : '',
                 'wl' => isset($e['wl']) ? (string) $e['wl'] : 'offen',
                 'api' => !empty($e['api']), 'sc' => !empty($e['sc']),
@@ -1305,7 +1342,7 @@ function db_ansage_offene(array $ziele, $jetzt)
 {
     $n = 0;
     foreach (db_tafeln_lage(null, $jetzt)['zeilen'] as $z) {
-        if ($z['aus']) { continue; }
+        if (!$z['offen']) { continue; }
         if ($ziele && !in_array($z['name'], $ziele, true)) { continue; }
         $n++;
     }
@@ -1415,7 +1452,7 @@ function db_pruef_ansagen()
     $teile = array();
     $alle = true;
     foreach (db_tafeln_lage()['zeilen'] as $z) {
-        if ($z['aus']) { continue; }
+        if (!$z['offen']) { continue; }
         $a = db_tafel_ansage_text($z);
         $teile[] = db_tafel_anzeigename($z) . ': ' . db_tafel_ton_text($z) . ($a !== '' ? ' (' . $a . ')' : '');
         if ($z['ton'] !== 'frei') { $alle = false; }
@@ -2020,6 +2057,13 @@ function db_dienst($befehl)
     // eigenen Ablageort), aber der richtige Aufruf kostet nichts.
     @exec(escapeshellarg($skript) . ' ' . escapeshellarg($befehl) . ' 2>&1', $ausgabe, $code);
     db_log('Dienst ' . $befehl . ': Rueckgabewert ' . (int) $code);
+    if ($befehl === 'stop' && $code === 0) {     // angehalten: keine Stoerung gilt mehr als gemeldet
+        foreach (array('miniserver', 'tafel') as $w) {
+            $f = db_paths()['datadir'] . '/meld_' . $w . '.json';
+            $m = json_decode(meld_merker_lesen($f), true);
+            if (is_array($m)) { meld_merker_schreiben($f, json_encode((object) array_map(function () { return 1; }, $m))); }
+        }
+    }
     return array($code === 0 ? 1 : 0, implode("\n", $ausgabe));
 }
 
@@ -4272,9 +4316,7 @@ function db_sicherung_bauen()
 /* ---------------- Statusmeldungen an SignalBot (0.9.52, gemeinsames Modul meldung.php) ----------------
  *
  * Auftrag des Hausherrn 23.11.2026, Entscheidungen 23./24.11.2026: dieselben Anlaesse wie die Ansage, eigener Haken je
- * Anlass, ab Werk aus; Sperre, Bremse und Versand im Modul. Die Erkennung laeuft auch ohne Ausgabeart, wenn eine Meldung
- * eingeschaltet ist (db_meld_aktiv()), und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will
- * (db_meld_will()); der Sender trennt die Wege wieder (db_meld_nur_ansage()).
+ * Anlass, ab Werk aus; Sperre, Bremse und Versand im Modul. Eine Ansage gibt es zu diesen Anlaessen nicht.
  */
 
 /** Die meldbaren Anlaesse: Name => Beschriftung (dieselben wie die Ansage). */
@@ -4287,13 +4329,6 @@ function db_meld_anlaesse()
 function db_meld_haken_vorgabe()
 {
     return array('miniserver_weg' => 1, 'miniserver_wieder' => 1, 'tafel_weg' => 1, 'tafel_wieder' => 1);
-}
-
-/** Ist der Haken dieses Anlasses fuer die ANSAGE gesetzt? */
-function db_ansage_anlass_sprache($a, $cfg = null)
-{
-    if ($cfg === null) { $cfg = db_config(); }
-    return false;
 }
 
 /** Der wirksame Block 'meldung' fuer den Betrieb (ungueltig gespeichert gilt als aus und wird im Formular genannt). */
@@ -4312,36 +4347,10 @@ function db_meld_bean($cfg = null)
     return $f;
 }
 
-/** Ist irgendein Anlass zur Meldung eingeschaltet? Dann laeuft die Erkennung auch ohne Ausgabeart. */
-function db_meld_aktiv($cfg = null)
-{
-    return meld_irgendein_an(db_meld_block($cfg));
-}
-
-/** Will die Ansage ODER die Meldung diesen Anlass? */
-function db_meld_will($a, $cfg = null)
-{
-    if ($cfg === null) { $cfg = db_config(); }
-    return db_ansage_anlass_sprache($a, $cfg) || meld_anlass_an(db_meld_block($cfg), (string) $a);
-}
-
 /** Der Kontext des Moduls: Datenordner (data/plugins/<ordner>, daraus der Absender) und Texte - wie bei der Ansage. */
 function db_meld_k()
 {
     return array('plugin' => (string) db_paths()['plugin'], 'ordner' => (string) db_paths()['datadir'], 'home' => (string) db_paths()['home'], 'name' => 'Dashboard', 't' => function ($s) { return db_t($s); });
-}
-
-/** Fuer die Ansage nur Eintraege, deren Ansage-Haken gesetzt ist; ein Eintrag ohne bekannten Anlass bleibt wie bisher. */
-function db_meld_nur_ansage(array $l, $cfg = null)
-{
-    if ($cfg === null) { $cfg = db_config(); }
-    $anl = db_meld_anlaesse();
-    $aus = array();
-    foreach ($l as $e) {
-        if (is_array($e) && array_key_exists(meld_anlass_von($e), $anl) && !db_ansage_anlass_sprache(meld_anlass_von($e), $cfg)) { continue; }
-        $aus[] = $e;
-    }
-    return $aus;
 }
 
 /** Die Eintraege an SignalBot melden. Protokoll: eine Zeile, wenn gesendet oder gescheitert (nie der Text). */
@@ -4384,29 +4393,51 @@ function db_meld_form_html($cfg = null)
     return implode("\n", $o) . "\n";
 }
 
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function db_meld_nachholen($s, $stand, $jetzt)
+{
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = db_paths()['datadir'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d) {
+        return array('block' => db_meld_block(), 'm' => db_meld_block()['sperre_min']);
+    });
+}
+
 /**
  * Die Flanken fuer die Meldung (0.9.52, Entscheidung des Hausherrn 24.11.2026, F2). $was: 'miniserver' oder 'tafel';
- * $stand: Name => 1 (da) oder 0 (weg); $grund: Klartext fuer "Miniserver weg". Merker meld_<was>.json im Datenordner: je
- * Name der letzte Stand; ein Name ohne Merker wird nur gemerkt, ein fehlender faellt heraus. Block aus: nichts senden,
- * Merker verwerfen. Rueckgabe aus, nichts, die Regel des Moduls oder die Lage der Quittung.
+ * $stand: Name => 1 (da), 0 (weg) oder -1 (keine Aussage, der Merker bleibt); $grund: Klartext fuer "Miniserver weg".
+ * Merker meld_<was>.json im Datenordner: je Name der letzte Stand; ein Name ohne Merker gilt als da, ein fehlender
+ * faellt heraus. "Wieder da" nur nach einer gesendeten Stoerung. Faellt eine Stoerung in die Sperre und haelt an, kommt sie
+ * nach deren Ende (db_meld_nachholen()); dafuer ruft der Dienst weiter, solange eine wartet. Block oder Haken der Stoerung
+ * aus: nichts senden, Merker verwerfen; nach dem Einschalten wartet der Dienst die Frist neu ab.
+ * Rueckgabe aus, nichts, die Regel des Moduls oder die Lage der Quittung.
  */
 function db_meld_flanke($was, array $stand, $grund = '', $cfg = null)
 {
     if ($cfg === null) { $cfg = db_config(); }
     if (!in_array($was, array('miniserver', 'tafel'), true)) { return 'aufruf'; }
     $f = db_paths()['datadir'] . '/meld_' . $was . '.json';
-    if (!db_meld_aktiv($cfg)) { if (is_file($f)) { @unlink($f); } return 'aus'; }
-    $vor = is_file($f) ? json_decode((string) @file_get_contents($f), true) : null;
+    $vor = json_decode(meld_merker_lesen($f), true);
     $vor = is_array($vor) ? $vor : array();
+    $jetzt = time();
+    $aktiv = meld_anlass_an(db_meld_block($cfg), $was . '_weg');
+    foreach ($aktiv ? array_diff_key($vor, $stand) : $vor as $n => $x) { db_meld_nachholen($was . '_weg|' . $n, 0, $jetzt); }
+    if (!$aktiv) { if ($vor) { meld_merker_schreiben($f, ''); } return 'aus'; }
     $neu = array();
     $l = array();
     foreach ($stand as $n => $ok) {
         $n = (string) $n;
-        if (($was === 'tafel' && !db_tafel_name_gueltig($n)) || ($was === 'miniserver' && $n !== 'miniserver') || !in_array($ok, array(0, 1), true)) {
+        if (($was === 'tafel' && !db_tafel_name_gueltig($n)) || ($was === 'miniserver' && $n !== 'miniserver') || !in_array($ok, array(-1, 0, 1), true)) {
+            continue;
+        }
+        if ($ok === -1) {
+            if (array_key_exists($n, $vor)) { $neu[$n] = (int) $vor[$n]; }
             continue;
         }
         $neu[$n] = $ok;
-        if (!array_key_exists($n, $vor) || (int) $vor[$n] === $ok) { continue; }
+        $flanke = (array_key_exists($n, $vor) ? (int) $vor[$n] : 1) !== $ok;
+        $weg = db_meld_nachholen($was . '_weg|' . $n, $ok ? 0 : ($flanke ? 2 : 1), $jetzt);
+        if (!$flanke && $weg === '') { continue; }
         if ($was === 'miniserver') {
             $a = $ok ? 'miniserver_wieder' : 'miniserver_weg';
             $t = $ok ? db_t('DB_MELD.MS_WIEDER') : sprintf(db_t('DB_MELD.MS_WEG'), (string) $grund !== '' ? (string) $grund : '-');
@@ -4414,9 +4445,10 @@ function db_meld_flanke($was, array $stand, $grund = '', $cfg = null)
             $a = $ok ? 'tafel_wieder' : 'tafel_weg';
             $t = sprintf(db_t($ok ? 'DB_MELD.TAFEL_WIEDER' : 'DB_MELD.TAFEL_WEG'), $n);
         }
-        $l[] = array('schluessel' => $a . '|' . $n, 'anlass' => $a, 'text' => $t);
+        $l[] = array('schluessel' => $a . '|' . $n, 'anlass' => $a, 'text' => $t) + ($ok ? array('nur_nach' => $was . '_weg|' . $n) : array()) + ($weg !== '' ? array('weg' => $weg) : array());
     }
-    @file_put_contents($f, json_encode((object) $neu));
+    if ($neu !== $vor) { meld_merker_schreiben($f, json_encode((object) $neu)); }
+    db_meld_nachholen('', 0, $jetzt);     // auch ohne Tafel: eine wartende Entwarnung geht hinaus
     if (!$l) { return 'nichts'; }
     $r = db_meld_senden($l, $cfg);
     if (!is_array($r)) { return 'aus'; }
@@ -4433,7 +4465,7 @@ function db_meld_bruecke()
         echo "MELDUNG;ERGEBNIS=AUFRUF\n";
         return 2;
     }
-    $r = db_meld_flanke($d['was'], $d['stand'], (isset($d['grund']) && is_string($d['grund'])) ? substr($d['grund'], 0, 300) : '');
+    $r = db_meld_flanke($d['was'], $d['stand'], (isset($d['grund']) && is_string($d['grund'])) ? meld_kuerzen($d['grund'], 300) : '');
     echo 'MELDUNG;ERGEBNIS=' . preg_replace('/[^A-Za-z_-]/', '', (string) $r) . "\n";
     return $r === 'aufruf' ? 2 : 0;
 }
@@ -6108,7 +6140,7 @@ function db_eingaben_sammeln($formular, $beanstandet, $zeilen = array())
     $werte = array();
     foreach ($liste[$formular] as $k => $art) {
         if ($art === 'text') {
-            $werte[$k] = (isset($_POST[$k]) && is_string($_POST[$k])) ? substr($_POST[$k], 0, 2000) : '';
+            $werte[$k] = (isset($_POST[$k]) && is_string($_POST[$k])) ? meld_kuerzen($_POST[$k], 2000) : '';
         } elseif ($art === 'haken') {
             $werte[$k] = isset($_POST[$k]) ? 1 : 0;
         } elseif ($art === 'liste' || $art === 'haken_liste') {
@@ -6117,7 +6149,7 @@ function db_eingaben_sammeln($formular, $beanstandet, $zeilen = array())
             foreach ((array) $zeilen as $i => $s) {
                 if (!is_string($s) || $s === '') { continue; }
                 if ($art === 'liste') {
-                    $werte[$k][$s] = (isset($roh[$i]) && is_string($roh[$i])) ? substr($roh[$i], 0, 2000) : '';
+                    $werte[$k][$s] = (isset($roh[$i]) && is_string($roh[$i])) ? meld_kuerzen($roh[$i], 2000) : '';
                 } else {
                     $werte[$k][$s] = !empty($roh[$i]) ? 1 : 0;
                 }
@@ -6439,7 +6471,7 @@ function db_endpunkt_probe($token)
         if ($antwort === '') {
             $erg = array(-1, sprintf(db_t('TEST.A_ENDPUNKT_NICHT_MESSBAR'), '127.0.0.1:' . $port, db_t('TEST.A_ENDPUNKT_LEER')));
         } elseif (!preg_match('#^HTTP/\d\.\d (\d{3})#', $antwort, $m)) {
-            $erg = array(0, sprintf(db_t('TEST.A_ENDPUNKT_FALSCH'), 0, db_e(substr($antwort, 0, 80))));
+            $erg = array(0, sprintf(db_t('TEST.A_ENDPUNKT_FALSCH'), 0, db_e(meld_kuerzen($antwort, 80))));
         } else {
             $pos = strpos($antwort, "\r\n\r\n");
             $koerper = $pos !== false ? substr($antwort, $pos + 4) : '';
@@ -6447,7 +6479,7 @@ function db_endpunkt_probe($token)
                 $erg = array(1, sprintf(db_t('TEST.A_ENDPUNKT'), '127.0.0.1:' . $port));
             } else {
                 $erg = array(0, sprintf(db_t('TEST.A_ENDPUNKT_FALSCH'), (int) $m[1],
-                                        db_e(trim(substr($koerper, 0, 120)))));
+                                        db_e(meld_kuerzen(trim($koerper), 120))));
             }
         }
     }

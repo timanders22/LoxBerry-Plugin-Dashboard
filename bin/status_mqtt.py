@@ -131,7 +131,7 @@ def tafel_lage(d, jetzt: int) -> dict:
         e = namen[n]
         if not _tafel_gueltig(n) or not isinstance(e, dict):
             continue
-        ts = e.get("ts")
+        ts = e.get("stillste", e.get("ts"))
         if isinstance(ts, bool) or not isinstance(ts, (int, float)):
             continue
         still = max(0, jetzt - int(ts)) > TAFEL_AUS_S
@@ -183,7 +183,8 @@ class StatusMqtt:
 
     def __init__(self, *, config, praefix_regel, general_pfad: str, abbild_pfad: str, struktur_pfad: str,
                  seiten_pfad: str, stand_pfad: str, json_lesen, json_schreiben, log, laeuft,
-                 sender=senden, takt: int = TAKT, uhr=time.time, tafeln_pfad: str = "", meld=None):
+                 sender=senden, takt: int = TAKT, uhr=time.time, tafeln_pfad: str = "", meld=None,
+                 lauf=time.monotonic):
         self.config = config
         self.praefix_regel = praefix_regel
         self.general_pfad = general_pfad
@@ -200,6 +201,8 @@ class StatusMqtt:
         self.uhr = uhr
         self.tafeln_pfad = tafeln_pfad
         self.meld = meld     # 0.9.52: Aufruf (was, stand) fuer die Meldung an SignalBot, None = keiner
+        self.lauf = lauf
+        self.start = lauf()
         self._tafel_vorher: dict = {}
         self.zaehler = 0
         self.gesendet_einmal = False
@@ -232,7 +235,9 @@ class StatusMqtt:
         if self.meld is not None:     # 0.9.52: die Tafeln an SignalBot, unabhaengig von mqtt_ein (Meldung ab Werk aus)
             try:
                 je = tafel_lage(self.json_lesen(self.tafeln_pfad) if self.tafeln_pfad else {}, jetzt)["je"]
-                self.meld("tafel", {n: w for n, w in je.items() if w in (0, 1)})
+                # Solange der Dienst kuerzer laeuft als die Frist, sagt ein alter Zeitstempel nichts: -1.
+                aus = 0 if self.lauf() - self.start > TAFEL_AUS_S else -1
+                self.meld("tafel", {n: 1 if w == 1 else aus for n, w in je.items() if w in (0, 1)})
             except Exception as f:     # die Aufgabe darf den Dienst nie mitreissen
                 self._melden("meldung", "Meldung an SignalBot (Tafeln): %s" % f)
         try:
